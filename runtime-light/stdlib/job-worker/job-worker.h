@@ -61,6 +61,9 @@ struct C$KphpJobWorkerSharedMemoryPiece : public job_worker_impl_::SendableBase 
 
 struct C$KphpJobWorkerRequest : public job_worker_impl_::SendableBase {
   C$KphpJobWorkerRequest* virtual_builtin_clone() const noexcept override = 0;
+
+  virtual class_instance<C$KphpJobWorkerSharedMemoryPiece> get_shared_memory_piece() const noexcept = 0;
+  virtual void set_shared_memory_piece(const class_instance<C$KphpJobWorkerSharedMemoryPiece>&) noexcept = 0;
 };
 
 // === KphpJobWorkerResponse ======================================================================

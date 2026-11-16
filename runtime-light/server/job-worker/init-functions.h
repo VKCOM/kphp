@@ -1,23 +1,17 @@
 // Compiler for PHP (aka KPHP)
-// Copyright (c) 2024 LLC «V Kontakte»
+// Copyright (c) 2026 LLC «V Kontakte»
 // Distributed under the GPL v3 License, see LICENSE.notice.txt
 
 #pragma once
 
-#include "runtime-light/core/globals/php-script-globals.h"
-#include "runtime-light/server/job-worker/job-worker-server-state.h"
-#include "runtime-light/tl/tl-functions.h"
+#include <cstddef>
 
-inline void init_job_server(tl::K2InvokeJobWorker invoke_jw) noexcept {
-  auto& jw_server_ctx{JobWorkerServerInstanceState::get()};
-  jw_server_ctx.kind = invoke_jw.ignore_answer ? JobWorkerServerInstanceState::Kind::NoReply : JobWorkerServerInstanceState::Kind::Regular;
-  jw_server_ctx.state = JobWorkerServerInstanceState::State::Working;
-  jw_server_ctx.job_id = invoke_jw.job_id.value;
-  jw_server_ctx.body = {invoke_jw.body.value.data(), static_cast<string::size_type>(invoke_jw.body.value.size())};
+#include "runtime-common/core/allocator/script-allocator.h"
+#include "runtime-common/core/std/containers.h"
+#include "runtime-light/streams/stream.h"
 
-  {
-    using namespace PhpServerSuperGlobalIndices;
-    auto& server{PhpScriptMutableGlobals::current().get_superglobals().v$_SERVER};
-    server.set_value(string{JOB_ID.data(), JOB_ID.size()}, invoke_jw.job_id.value);
-  }
-}
+namespace kphp::jw {
+
+void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std::byte, kphp::memory::script_allocator>&& request) noexcept;
+
+} // namespace kphp::jw

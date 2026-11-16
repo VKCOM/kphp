@@ -5,31 +5,29 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 
 #include "runtime-common/core/runtime-core.h"
-#include "runtime-light/coroutine/task.h"
+#include "runtime-light/components/kphp/state/instance-state.h"
+#include "runtime-light/stdlib/job-worker/job-worker.h"
 
 // === Client =====================================================================================
 
-kphp::coro::task<Optional<int64_t>> f$job_worker_send_request(string request, double timeout) noexcept;
-
-kphp::coro::task<bool> f$job_worker_send_noreply_request(string request, double timeout) noexcept;
-
-kphp::coro::task<array<Optional<int64_t>>> f$job_worker_send_multi_request(array<string> requests, double timeout) noexcept;
+Optional<int64_t> f$kphp_job_worker_start(const class_instance<C$KphpJobWorkerRequest>& request, double timeout) noexcept;
+bool f$kphp_job_worker_start_no_reply(const class_instance<C$KphpJobWorkerRequest>& request, double timeout) noexcept;
+array<Optional<int64_t>> f$kphp_job_worker_start_multi(const array<class_instance<C$KphpJobWorkerRequest>>& requests, double timeout) noexcept;
 
 // === Server =====================================================================================
 
-kphp::coro::task<string> f$job_worker_fetch_request() noexcept;
-
-kphp::coro::task<int64_t> f$job_worker_store_response(string response) noexcept;
+class_instance<C$KphpJobWorkerRequest> f$kphp_job_worker_fetch_request() noexcept;
+int64_t f$kphp_job_worker_store_response(const class_instance<C$KphpJobWorkerResponse>& response) noexcept;
 
 // === Misc =======================================================================================
 
 inline bool f$is_kphp_job_workers_enabled() noexcept {
-  return false;
-  // return InstanceState::get().image_kind() == image_kind::server;
+  return InstanceState::get().image_kind() == image_kind::server;
 }
 
 inline int64_t f$get_job_workers_number() noexcept {
-  return 50; // TODO
+  return std::numeric_limits<int64_t>::max(); // FIXME
 }

@@ -30,7 +30,6 @@
 #include "runtime-light/stdlib/fork/fork-state.h"
 #include "runtime-light/stdlib/fork/wait-queue-state.h"
 #include "runtime-light/stdlib/instance-cache/instance-cache-state.h"
-#include "runtime-light/stdlib/job-worker/job-worker-client-state.h"
 #include "runtime-light/stdlib/kml/kml-state.h"
 #include "runtime-light/stdlib/math/math-state.h"
 #include "runtime-light/stdlib/math/random-state.h"
@@ -161,10 +160,6 @@ auto ForkInstanceState::get() noexcept -> ForkInstanceState& {
 
 auto InstanceCacheInstanceState::get() noexcept -> InstanceCacheInstanceState& {
   return InstanceState::get().instance_cache_instance_state;
-}
-
-auto JobWorkerClientInstanceState::get() noexcept -> JobWorkerClientInstanceState& {
-  return InstanceState::get().job_worker_client_instance_state;
 }
 
 template<>

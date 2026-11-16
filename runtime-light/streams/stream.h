@@ -34,9 +34,6 @@ class stream {
   explicit stream(k2::descriptor descriptor) noexcept
       : m_descriptor(descriptor) {}
 
-  auto read_non_blocking(std::span<std::byte> buf) const noexcept -> std::expected<size_t, int32_t>;
-  auto write_non_blocking(std::span<const std::byte> buf) const noexcept -> std::expected<size_t, int32_t>;
-
 public:
   stream(stream&& other) noexcept
       : m_descriptor(std::exchange(other.m_descriptor, k2::INVALID_PLATFORM_DESCRIPTOR)) {}
@@ -66,10 +63,12 @@ public:
   auto status() const noexcept -> k2::StreamStatus;
   auto set_blocking(bool blocking) noexcept -> void;
 
+  auto read_non_blocking(std::span<std::byte> buf) const noexcept -> std::expected<size_t, int32_t>;
   auto read(std::span<std::byte> buf) const noexcept -> kphp::coro::task<std::expected<size_t, int32_t>>;
   template<std::invocable<std::span<const std::byte>> F>
   auto read_all(F f) const noexcept -> kphp::coro::task<std::expected<void, int32_t>>;
 
+  auto write_non_blocking(std::span<const std::byte> buf) const noexcept -> std::expected<size_t, int32_t>;
   auto write(std::span<const std::byte> buf) const noexcept -> kphp::coro::task<std::expected<size_t, int32_t>>;
   auto write_all(std::span<const std::byte> buf) const noexcept -> kphp::coro::task<std::expected<void, int32_t>>;
   auto shutdown_write() noexcept -> void; // mark it non-const to indicate that it actually changes the stream's state

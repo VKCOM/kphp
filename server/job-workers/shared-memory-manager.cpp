@@ -23,11 +23,11 @@ void SharedMemoryManager::init() noexcept {
     auto mul = per_process_memory_limit_ ? per_process_memory_limit_ : JOB_DEFAULT_MEMORY_LIMIT_PROCESS_MULTIPLIER;
     memory_limit_ = processes * mul + sizeof(ControlBlock);
   }
-  auto *raw_mem = static_cast<uint8_t *>(mmap_shared(memory_limit_));
-  const auto *raw_mem_start = raw_mem;
-  const auto *raw_mem_finish = raw_mem + memory_limit_;
+  auto* raw_mem = static_cast<uint8_t*>(mmap_shared(memory_limit_));
+  const auto* raw_mem_start = raw_mem;
+  const auto* raw_mem_finish = raw_mem + memory_limit_;
 
-  control_block_ = new(raw_mem) ControlBlock{};
+  control_block_ = new (raw_mem) ControlBlock{};
   raw_mem += sizeof(ControlBlock);
   const size_t left_memory = memory_limit_ - sizeof(ControlBlock);
 
@@ -42,7 +42,7 @@ void SharedMemoryManager::init() noexcept {
   }
 
   for (size_t i = 1; i < shared_memory_buffers_groups_.size(); ++i) {
-    const auto &cur_g = shared_memory_buffers_groups_[i];
+    const auto& cur_g = shared_memory_buffers_groups_[i];
     const size_t cur_group_buffers_cnt = shared_memory_group_buffers_counts[i];
     for (int j = 0; j < cur_group_buffers_cnt; ++j) {
       freelist_put(&control_block_->free_extra_memory[i - 1], raw_mem);
@@ -73,7 +73,7 @@ bool SharedMemoryManager::set_per_process_memory_limit(size_t per_process_memory
   return true;
 }
 
-bool SharedMemoryManager::set_shared_memory_distribution_weights(const std::array<double, 1 + JOB_EXTRA_MEMORY_BUFFER_BUCKETS> &weights) noexcept {
+bool SharedMemoryManager::set_shared_memory_distribution_weights(const std::array<double, 1 + JOB_EXTRA_MEMORY_BUFFER_BUCKETS>& weights) noexcept {
   if (weights[0] < 1e-6) {
     return false;
   }
@@ -83,17 +83,17 @@ bool SharedMemoryManager::set_shared_memory_distribution_weights(const std::arra
   return true;
 }
 
-void SharedMemoryManager::release_shared_message(JobMetadata *message) noexcept {
+void SharedMemoryManager::release_shared_message(JobMetadata* message) noexcept {
   dl::CriticalSectionGuard critical_section;
   control_block_->workers_table[logname_id].detach(message);
   if (--message->owners_counter == 0) {
-    auto *common_job = message->get_common_job();
+    auto* common_job = message->get_common_job();
     if (common_job) {
       release_shared_message(common_job);
     }
-    auto *extra_memory = message->resource.get_extra_memory_head();
+    auto* extra_memory = message->resource.get_extra_memory_head();
     while (extra_memory->get_pool_payload_size()) {
-      auto *releasing_extra_memory = extra_memory;
+      auto* releasing_extra_memory = extra_memory;
       extra_memory = extra_memory->next_in_chain;
       const int i = get_extra_shared_memory_buffers_group_idx(releasing_extra_memory->get_buffer_size());
       assert(i >= 0 && i < control_block_->free_extra_memory.size());
@@ -105,13 +105,13 @@ void SharedMemoryManager::release_shared_message(JobMetadata *message) noexcept 
   }
 }
 
-void SharedMemoryManager::attach_shared_message_to_this_proc(JobMetadata *message) noexcept {
+void SharedMemoryManager::attach_shared_message_to_this_proc(JobMetadata* message) noexcept {
   assert(message->owners_counter);
   dl::CriticalSectionGuard critical_section;
   control_block_->workers_table[logname_id].attach(message);
 }
 
-void SharedMemoryManager::detach_shared_message_from_this_proc(JobMetadata *message) noexcept {
+void SharedMemoryManager::detach_shared_message_from_this_proc(JobMetadata* message) noexcept {
   // Don't assert counter, because memory may be already freed
   dl::CriticalSectionGuard critical_section;
   control_block_->workers_table[logname_id].detach(message);
@@ -120,7 +120,7 @@ void SharedMemoryManager::detach_shared_message_from_this_proc(JobMetadata *mess
 void SharedMemoryManager::forcibly_release_all_attached_messages() noexcept {
   if (control_block_) {
     dl::CriticalSectionGuard critical_section;
-    for (JobMetadata *message : control_block_->workers_table[logname_id].attached_messages) {
+    for (JobMetadata* message : control_block_->workers_table[logname_id].attached_messages) {
       if (message) {
         assert(message->owners_counter != 0);
         release_shared_message(message);
@@ -129,7 +129,7 @@ void SharedMemoryManager::forcibly_release_all_attached_messages() noexcept {
   }
 }
 
-bool SharedMemoryManager::request_extra_memory_for_resource(memory_resource::unsynchronized_pool_resource &resource, size_t required_size) noexcept {
+bool SharedMemoryManager::request_extra_memory_for_resource(memory_resource::unsynchronized_pool_resource& resource, size_t required_size) noexcept {
   assert(control_block_);
   for (size_t i = 0; i != control_block_->free_extra_memory.size(); ++i) {
     const size_t buffer_real_size = get_extra_shared_memory_buffer_size(i);
@@ -138,10 +138,10 @@ bool SharedMemoryManager::request_extra_memory_for_resource(memory_resource::uns
       continue;
     }
 
-    auto &free_extra_buffers = control_block_->free_extra_memory[i];
+    auto& free_extra_buffers = control_block_->free_extra_memory[i];
     dl::CriticalSectionGuard critical_section;
-    if (auto *extra_mem = freelist_get(&free_extra_buffers)) {
-      resource.add_extra_memory(new(extra_mem) memory_resource::extra_memory_pool{buffer_real_size});
+    if (auto* extra_mem = freelist_get(&free_extra_buffers)) {
+      resource.add_extra_memory(new (extra_mem) memory_resource::extra_memory_pool{buffer_real_size});
       ++control_block_->stats.extra_memory[i].acquired;
       return true;
     }
@@ -150,15 +150,17 @@ bool SharedMemoryManager::request_extra_memory_for_resource(memory_resource::uns
   return false;
 }
 
-JobStats &SharedMemoryManager::get_stats() noexcept {
+JobStats& SharedMemoryManager::get_stats() noexcept {
   assert(control_block_);
   return control_block_->stats;
 }
 
-size_t SharedMemoryManager::calc_shared_memory_buffers_distribution(size_t mem_size, std::array<size_t, 1 + JOB_EXTRA_MEMORY_BUFFER_BUCKETS> &group_buffers_counts) const noexcept {
-  auto calc_group_buffers_count = [&](const shared_memory_buffers_group_info &cur_g) -> size_t {
+size_t
+SharedMemoryManager::calc_shared_memory_buffers_distribution(size_t mem_size,
+                                                             std::array<size_t, 1 + JOB_EXTRA_MEMORY_BUFFER_BUCKETS>& group_buffers_counts) const noexcept {
+  auto calc_group_buffers_count = [&](const shared_memory_buffers_group_info& cur_g) -> size_t {
     double sum = 0;
-    for (auto &g : shared_memory_buffers_groups_) {
+    for (auto& g : shared_memory_buffers_groups_) {
       sum += g.weight;
     }
     const double ratio = cur_g.weight / sum;
@@ -167,7 +169,7 @@ size_t SharedMemoryManager::calc_shared_memory_buffers_distribution(size_t mem_s
 
   size_t total_used_mem = 0;
   for (size_t i = 0; i < shared_memory_buffers_groups_.size(); ++i) {
-    auto &g = shared_memory_buffers_groups_[i];
+    auto& g = shared_memory_buffers_groups_[i];
     const size_t buffers_cnt = calc_group_buffers_count(g);
     group_buffers_counts[i] = buffers_cnt;
     total_used_mem += g.buffer_size * buffers_cnt;
@@ -175,8 +177,8 @@ size_t SharedMemoryManager::calc_shared_memory_buffers_distribution(size_t mem_s
   assert(total_used_mem <= mem_size);
   // distribute left memory starting with the largest buffers
   size_t unused_mem = mem_size - total_used_mem;
-  for (size_t i = shared_memory_buffers_groups_.size(); i-- > 0; ) {
-    auto &g = shared_memory_buffers_groups_[i];
+  for (size_t i = shared_memory_buffers_groups_.size(); i-- > 0;) {
+    auto& g = shared_memory_buffers_groups_[i];
     size_t cnt = unused_mem / g.buffer_size;
     group_buffers_counts[i] += cnt;
     unused_mem = unused_mem % g.buffer_size;

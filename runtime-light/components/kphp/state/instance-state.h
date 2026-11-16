@@ -30,7 +30,6 @@
 #include "runtime-light/stdlib/fork/fork-state.h"
 #include "runtime-light/stdlib/fork/wait-queue-state.h"
 #include "runtime-light/stdlib/instance-cache/instance-cache-state.h"
-#include "runtime-light/stdlib/job-worker/job-worker-client-state.h"
 #include "runtime-light/stdlib/kml/kml-state.h"
 #include "runtime-light/stdlib/math/math-state.h"
 #include "runtime-light/stdlib/math/random-state.h"
@@ -108,7 +107,6 @@ struct InstanceState final : vk::not_copyable {
   RpcServerInstanceState rpc_server_instance_state;
   SerializationInstanceState serialization_instance_state;
   HttpServerInstanceState http_server_instance_state;
-  JobWorkerClientInstanceState job_worker_client_instance_state;
   JobWorkerServerInstanceState job_worker_server_instance_state;
   InstanceCacheInstanceState instance_cache_instance_state;
   kphp::confdata::instance_state confdata_instance_state;

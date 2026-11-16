@@ -23,6 +23,7 @@
 #include "runtime-light/server/cli/init-functions.h"
 #include "runtime-light/server/http/http-server-state.h"
 #include "runtime-light/server/http/init-functions.h"
+#include "runtime-light/server/job-worker/init-functions.h"
 #include "runtime-light/server/rpc/init-functions.h"
 #include "runtime-light/stdlib/component/component-api.h"
 #include "runtime-light/stdlib/confdata/confdata-constants.h"
@@ -125,7 +126,9 @@ kphp::coro::task<> InstanceState::init_server_instance() noexcept {
     kphp::rpc::init_server(std::move(request_stream), std::move(request));
     break;
   case tl::K2_INVOKE_JOB_WORKER_MAGIC:
-    kphp::log::error("job worker server is currently not supported");
+    instance_kind_ = instance_kind::job_server;
+    kphp::jw::init_server(std::move(request_stream), std::move(request));
+    break;
   default:
     kphp::log::error("unexpected server request with magic: {:#x}", request_magic.value);
   }
