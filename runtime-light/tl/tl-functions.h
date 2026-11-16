@@ -18,6 +18,44 @@ namespace tl {
 
 inline constexpr uint32_t K2_INVOKE_JOB_WORKER_MAGIC = 0x437d'7312;
 
+struct K2InvokeJobWorkerRequest final {
+  tl::f64 timeout{};
+  tl::uintptr request_ptr{};
+  tl::Bool no_reply{};
+
+  bool fetch(tl::fetcher& tlf) noexcept {
+    tl::magic magic{};
+    return magic.fetch(tlf) && magic.expect(K2_INVOKE_JOB_WORKER_MAGIC) && timeout.fetch(tlf) && request_ptr.fetch(tlf) && no_reply.fetch(tlf);
+  }
+
+  void store(tl::storer& tls) const noexcept {
+    tl::magic{.value = K2_INVOKE_JOB_WORKER_MAGIC}.store(tls);
+    timeout.store(tls);
+    request_ptr.store(tls);
+    no_reply.store(tls);
+  }
+
+  constexpr size_t footprint() const noexcept {
+    return tl::magic{.value = K2_INVOKE_JOB_WORKER_MAGIC}.footprint() + timeout.footprint() + request_ptr.footprint() + no_reply.footprint();
+  }
+};
+
+struct K2InvokeJobWorkerResponse final {
+  tl::uintptr response_ptr{};
+
+  bool fetch(tl::fetcher& tlf) noexcept {
+    return response_ptr.fetch(tlf);
+  }
+
+  void store(tl::storer& tls) const noexcept {
+    response_ptr.store(tls);
+  }
+
+  constexpr size_t footprint() const noexcept {
+    return response_ptr.footprint();
+  }
+};
+
 class K2InvokeJobWorker final {
   static constexpr auto IGNORE_ANSWER_FLAG = static_cast<uint32_t>(1U << 0U);
 

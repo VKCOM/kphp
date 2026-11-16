@@ -4,20 +4,16 @@
 
 #pragma once
 
-#include <cstdint>
+#include <optional>
 
 #include "common/mixin/not_copyable.h"
-#include "runtime-common/core/runtime-core.h"
+#include "runtime-light/streams/stream.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
 
 struct JobWorkerServerInstanceState final : private vk::not_copyable {
-  enum class Kind : uint8_t { Invalid, Regular, NoReply };
-  enum class State : uint8_t { Invalid, Working, Replied };
-
-  Kind kind{Kind::Invalid};
-  State state{State::Invalid};
-  int64_t job_id{JOB_WORKER_INVALID_JOB_ID};
-  string body;
+  std::optional<kphp::component::stream> stream;
+  class_instance<C$KphpJobWorkerRequest>* request{};
+  bool no_reply{};
 
   JobWorkerServerInstanceState() noexcept = default;
 
