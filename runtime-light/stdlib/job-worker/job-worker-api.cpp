@@ -30,6 +30,7 @@
 constexpr const char* JOB_WORKER_COMPONENT_NAME{"_self"};
 constexpr std::chrono::milliseconds MIN_TIMEOUT{50};
 constexpr std::chrono::days MAX_TIMEOUT{1};
+constexpr std::chrono::seconds SHARED_MEMORY_TTL{5};
 
 constexpr int64_t JOB_WORKER_NOTHING_REPLIED_ERROR{-2001};
 
@@ -67,8 +68,8 @@ class_instance<C$KphpJobWorkerResponse> make_job_worker_error(int64_t error_code
 TODO: возвращать std::expected<std::byte* const, error_kind>. error_kind нужен чтоб понимать на каком этапе случилось падение 
 */
 template<typename InstanceType>
-std::optional<std::byte* const> copy2shared_memory(const class_instance<InstanceType>& instance, std::chrono::milliseconds timeout,
-                                                   bool publish_as_mut) noexcept {
+std::optional<std::byte* const> deep_copy_and_publish_instance(const class_instance<InstanceType>& instance, std::chrono::milliseconds timeout,
+                                                               bool publish_as_mut) noexcept {
   if (instance.is_null()) {
     return std::nullopt;
   }
@@ -96,7 +97,8 @@ std::optional<std::byte* const> copy2shared_memory(const class_instance<Instance
   }
   std::construct_at(reinterpret_cast<instance_type*>(mem), std::move(instance_copy));
 
-  const auto key{std::to_string(reinterpret_cast<std::uintptr_t>(mem))};
+  auto* wrapper{reinterpret_cast<instance_type*>(mem)}; // NOLINT(performance-no-int-to-ptr)
+  const auto key{std::to_string(reinterpret_cast<std::uintptr_t>(wrapper->get()))};
   if (!k2::publish_shared_memory(std::string_view{key.c_str(), key.size()}, mem, timeout.count(), publish_as_mut, true).has_value()) {
     // publish is expected to always succeed here (ignore_if_exist=true, valid key/memory), so this should never actually happen.
     return std::nullopt;
@@ -105,24 +107,14 @@ std::optional<std::byte* const> copy2shared_memory(const class_instance<Instance
   return mem;
 }
 
-Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorkerRequest>& request, double timeout_s, bool no_reply) noexcept {
+Optional<int64_t> start_one_job_worker(const std::byte* const request_memory, double timeout_s, bool no_reply) noexcept {
   if (!job_workers_api_allowed()) {
     return false;
   }
-  if (request.is_null()) {
-    kphp::log::warning("can't send job: the request shouldn't be null");
+  if (request_memory == nullptr) {
+    kphp::log::warning("can't send job: the request shared memory shouldn't be null");
     return false;
   }
-  timeout_s = normalize_job_timeout(timeout_s);
-
-  // === shared memory ============================
-  const auto shared_memory_ttl_ms{
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration<double, std::chrono::seconds::period>{2.0 * timeout_s})};
-  auto expected_ptr{copy2shared_memory(request, shared_memory_ttl_ms, true)};
-  if (!expected_ptr.has_value()) {
-    return false;
-  }
-  std::byte* const mem{*expected_ptr};
 
   // === stream ============================
   auto expected_stream{kphp::component::stream::open(JOB_WORKER_COMPONENT_NAME, k2::stream_kind::component)};
@@ -133,8 +125,13 @@ Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorke
   auto stream{std::move(*expected_stream)};
 
   tl::storer tls{};
+  const auto* const request_wrapper{reinterpret_cast<const class_instance<C$KphpJobWorkerRequest>* const>(request_memory)}; // NOLINT(performance-no-int-to-ptr)
+  if (request_wrapper->get() == nullptr) {
+    kphp::log::warning("can't send job: the request object shouldn't be null");
+    return false;
+  }
   tl::K2InvokeJobWorkerRequest{
-      .timeout = {.value = timeout_s}, .request_ptr = {.value = reinterpret_cast<std::uintptr_t>(mem)}, .no_reply = {.value = no_reply}}
+      .timeout = {.value = timeout_s}, .request_ptr = {.value = reinterpret_cast<std::uintptr_t>(request_wrapper->get())}, .no_reply = {.value = no_reply}}
       .store(tls);
 
   if (auto expected_result{stream.write_non_blocking(tls.view())}; !expected_result.has_value() || expected_result.value() != tls.view().size()) [[unlikely]] {
@@ -177,21 +174,99 @@ Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorke
   return kphp::forks::start<class_instance<C$KphpJobWorkerResponse>>(std::move(waiter));
 }
 
+Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorkerRequest>& request, double timeout_s, bool no_reply) noexcept {
+  if (!job_workers_api_allowed() || request.is_null()) {
+    return false;
+  }
+  timeout_s = normalize_job_timeout(timeout_s);
+
+  auto expected_request_memory{deep_copy_and_publish_instance(request, std::chrono::milliseconds::zero(), true)};
+  if (!expected_request_memory.has_value()) {
+    return false;
+  }
+
+  return start_one_job_worker(*expected_request_memory, timeout_s, no_reply);
+}
+
 } // namespace
 
 // === Client =====================================================================================
 
-Optional<int64_t> f$kphp_job_worker_start(const class_instance<C$KphpJobWorkerRequest>& request, double timeout) noexcept {
-  return kphp_job_worker_start_impl(request, timeout, false);
+Optional<int64_t> f$kphp_job_worker_start(const class_instance<C$KphpJobWorkerRequest>& request, double timeout_s) noexcept {
+  return kphp_job_worker_start_impl(request, timeout_s, false);
 }
 
-bool f$kphp_job_worker_start_no_reply(const class_instance<C$KphpJobWorkerRequest>& request, double timeout) noexcept {
-  return kphp_job_worker_start_impl(request, timeout, true).has_value();
+bool f$kphp_job_worker_start_no_reply(const class_instance<C$KphpJobWorkerRequest>& request, double timeout_s) noexcept {
+  return kphp_job_worker_start_impl(request, timeout_s, true).has_value();
 }
 
-array<Optional<int64_t>> f$kphp_job_worker_start_multi([[maybe_unused]] const array<class_instance<C$KphpJobWorkerRequest>>& requests,
-                                                       [[maybe_unused]] double timeout) noexcept {
-  return {};
+array<Optional<int64_t>> f$kphp_job_worker_start_multi(const array<class_instance<C$KphpJobWorkerRequest>>& requests, double timeout_s) noexcept {
+  if (!job_workers_api_allowed() || requests.empty()) {
+    return {};
+  }
+
+  timeout_s = normalize_job_timeout(timeout_s);
+
+  // === common shared memory piece ============================
+  static constexpr auto get_request{[](const auto& it) noexcept -> std::optional<class_instance<C$KphpJobWorkerRequest>> {
+    const auto& request{it.get_value()};
+    if (request.is_null()) {
+      kphp::log::warning("can't send multiple jobs: requests[{}] is null", it.get_key().to_string().c_str());
+      return std::nullopt;
+    }
+    return request;
+  }};
+
+  auto first_request{get_request(requests.begin())};
+  if (!first_request.has_value()) {
+    return {};
+  }
+
+  class_instance<C$KphpJobWorkerSharedMemoryPiece> common_shared_memory_piece{first_request->get()->get_shared_memory_piece()};
+  for (const auto& it : requests) {
+    auto request{get_request(it)};
+    if (!request.has_value()) {
+      return {};
+    }
+    if (request->get()->get_shared_memory_piece().get() != common_shared_memory_piece.get()) {
+      kphp::log::warning("can't extract common shared memory piece in multiple jobs request: requests have different shared memory pieces");
+      return {};
+    }
+  }
+
+  // === shared memory and stream ============================
+  const std::byte* common_shared_memory{nullptr};
+  if (!common_shared_memory_piece.is_null()) {
+    auto expected_common_memory{deep_copy_and_publish_instance(common_shared_memory_piece, SHARED_MEMORY_TTL, false)};
+    if (!expected_common_memory.has_value()) {
+      return {};
+    }
+    common_shared_memory = *expected_common_memory;
+  }
+
+  array<Optional<int64_t>> result{requests.size()};
+  for (const auto& it : requests) {
+    const auto& request{it.get_value()};
+    auto* mutable_request{request.get()};
+
+    auto original_shared_memory_piece{mutable_request->get_shared_memory_piece()};
+    mutable_request->set_shared_memory_piece({});
+    auto expected_request_memory{deep_copy_and_publish_instance(request, std::chrono::milliseconds::zero(), true)};
+    mutable_request->set_shared_memory_piece(original_shared_memory_piece);
+
+    if (!expected_request_memory.has_value()) {
+      result.set_value(it.get_key(), false);
+      continue;
+    }
+
+    if (common_shared_memory != nullptr) {
+      auto* copied_request{reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(*expected_request_memory)}; // NOLINT(performance-no-int-to-ptr)
+      auto* common_piece{reinterpret_cast<class_instance<C$KphpJobWorkerSharedMemoryPiece>*>(const_cast<std::byte*>(common_shared_memory))};
+      copied_request->get()->set_shared_memory_piece(*common_piece);
+    }
+    result.set_value(it.get_key(), start_one_job_worker(*expected_request_memory, timeout_s, false));
+  }
+  return result;
 }
 
 // === Server =====================================================================================
@@ -215,7 +290,7 @@ int64_t f$kphp_job_worker_store_response(const class_instance<C$KphpJobWorkerRes
   }
 
   // === shared memory ============================
-  auto expected_ptr{copy2shared_memory(response, std::chrono::milliseconds::zero(), false)};
+  auto expected_ptr{deep_copy_and_publish_instance(response, SHARED_MEMORY_TTL, false)};
   if (!expected_ptr.has_value()) {
     return -1;
   }
@@ -226,7 +301,8 @@ int64_t f$kphp_job_worker_store_response(const class_instance<C$KphpJobWorkerRes
   auto& stream{jw_server_state.stream.value()};
 
   tl::storer tls{};
-  tl::K2InvokeJobWorkerResponse{.response_ptr = {.value = reinterpret_cast<std::uintptr_t>(mem)}}.store(tls);
+  auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(mem)}; // NOLINT(performance-no-int-to-ptr)
+  tl::K2InvokeJobWorkerResponse{.response_ptr = {.value = reinterpret_cast<std::uintptr_t>(response_wrapper->get())}}.store(tls);
 
   if (auto expected_result{stream.write_non_blocking(tls.view())}; !expected_result.has_value() || expected_result.value() != tls.view().size()) [[unlikely]] {
     //
@@ -235,6 +311,6 @@ int64_t f$kphp_job_worker_store_response(const class_instance<C$KphpJobWorkerRes
   stream.shutdown_write();
 
   // === *** ============================
-  k2::seek_ttl_to_shared_memory(std::to_string(reinterpret_cast<std::uintptr_t>(jw_server_state.request)), 100, 0).has_value(); // expire inner ttl
+  k2::seek_ttl_to_shared_memory(std::to_string(reinterpret_cast<std::uintptr_t>(jw_server_state.request->get())), 100, 0).has_value(); // expire inner ttl
   return 0;
 }
