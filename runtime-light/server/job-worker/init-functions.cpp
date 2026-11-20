@@ -7,9 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <variant>
 
 #include "runtime-common/core/runtime-core.h"
 #include "runtime-light/core/globals/php-script-globals.h"
+#include "runtime-light/coroutine/when-any.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/server/job-worker/job-worker-server-state.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
@@ -19,6 +21,23 @@
 #include "runtime-light/tl/tl-functions.h"
 
 namespace kphp::jw {
+
+namespace {
+
+struct job_done_marker final {};
+struct job_timeout_marker final {};
+
+kphp::coro::task<job_done_marker> wait_for_job_done(kphp::coro::event& job_done) noexcept {
+  co_await job_done;
+  co_return job_done_marker{};
+}
+
+kphp::coro::task<job_timeout_marker> wait_for_job_timeout(std::chrono::milliseconds timeout) noexcept {
+  co_await kphp::coro::io_scheduler::get().schedule(timeout);
+  co_return job_timeout_marker{};
+}
+
+} // namespace
 
 void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std::byte, kphp::memory::script_allocator>&& request) noexcept {
   constexpr std::string_view JOB_ID{"JOB_ID"};
@@ -38,13 +57,18 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
   auto& state{JobWorkerServerInstanceState::get()};
   state.stream.emplace(std::move(request_stream));
   state.request = reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(const_cast<std::byte*>(shared_memory->data())); // NOLINT(performance-no-int-to-ptr)
+  state.job_done.unset();
   state.no_reply = invoke_request.no_reply.value;
 
-  if (auto common_piece{state.request->get()->get_shared_memory_piece()}; !common_piece.is_null()) {
+  if (invoke_request.shared_memory_piece_is_external.value) {
+    const auto common_piece{state.request->get()->get_shared_memory_piece()};
+    if (common_piece.is_null()) {
+      kphp::log::error("job worker request marked external shared memory piece, but the piece is null");
+    }
+
     const auto common_memory{k2::get_shared_memory(std::to_string(reinterpret_cast<std::uintptr_t>(common_piece.get())))};
     if (!common_memory.has_value() || common_memory->size() < sizeof(class_instance<C$KphpJobWorkerSharedMemoryPiece>)) [[unlikely]] {
       kphp::log::error("failed to retrieve common job worker shared memory");
-      return;
     }
   }
 
@@ -52,17 +76,16 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
 
   const auto timeout{
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration<double, std::chrono::seconds::period>{invoke_request.timeout.value})};
-  kphp::coro::io_scheduler::get().spawn([timeout]() -> kphp::coro::task<> {
-    co_await kphp::coro::io_scheduler::get().schedule(timeout);
 
-    constexpr int64_t JOB_WORKER_TIMEOUT_ERROR{-102};
-    auto error{make_instance<C$KphpJobWorkerResponseError>()};
-    error.get()->error = string{"job worker timeout"};
-    error.get()->error_code = JOB_WORKER_TIMEOUT_ERROR;
-    f$kphp_job_worker_store_response(error);
-
+  kphp::coro::io_scheduler::get().spawn([](std::chrono::milliseconds timeout) -> kphp::coro::task<> {
+    auto& job_done{JobWorkerServerInstanceState::get().job_done};
+    auto result{co_await kphp::coro::when_any(wait_for_job_done(job_done), wait_for_job_timeout(timeout))};
+    if (!std::holds_alternative<job_timeout_marker>(result)) {
+      co_return;
+    }
+    f$kphp_job_worker_store_response(kphp::jw::make_job_worker_error(-102, "job worker timeout"));
     k2::exit(1);
-  }());
+  }(timeout));
 }
 
 } // namespace kphp::jw

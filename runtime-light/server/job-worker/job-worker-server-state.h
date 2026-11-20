@@ -7,12 +7,14 @@
 #include <optional>
 
 #include "common/mixin/not_copyable.h"
-#include "runtime-light/streams/stream.h"
+#include "runtime-light/coroutine/event.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
+#include "runtime-light/streams/stream.h"
 
 struct JobWorkerServerInstanceState final : private vk::not_copyable {
   std::optional<kphp::component::stream> stream;
   class_instance<C$KphpJobWorkerRequest>* request{};
+  kphp::coro::event job_done;
   bool no_reply{};
 
   JobWorkerServerInstanceState() noexcept = default;
