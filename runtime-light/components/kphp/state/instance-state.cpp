@@ -234,5 +234,6 @@ kphp::coro::task<> InstanceState::run_instance_epilogue() noexcept {
     web_state.session_is_finished = true;
     web_state.session.reset();
   }
+  job_worker_server_instance_state.job_done.set();
   confdata_instance_state.release();
 }

@@ -22,10 +22,12 @@ struct K2InvokeJobWorkerRequest final {
   tl::f64 timeout{};
   tl::uintptr request_ptr{};
   tl::Bool no_reply{};
+  tl::Bool shared_memory_piece_is_external{};
 
   bool fetch(tl::fetcher& tlf) noexcept {
     tl::magic magic{};
-    return magic.fetch(tlf) && magic.expect(K2_INVOKE_JOB_WORKER_MAGIC) && timeout.fetch(tlf) && request_ptr.fetch(tlf) && no_reply.fetch(tlf);
+    return magic.fetch(tlf) && magic.expect(K2_INVOKE_JOB_WORKER_MAGIC) && timeout.fetch(tlf) && request_ptr.fetch(tlf) && no_reply.fetch(tlf) &&
+           shared_memory_piece_is_external.fetch(tlf);
   }
 
   void store(tl::storer& tls) const noexcept {
@@ -33,10 +35,12 @@ struct K2InvokeJobWorkerRequest final {
     timeout.store(tls);
     request_ptr.store(tls);
     no_reply.store(tls);
+    shared_memory_piece_is_external.store(tls);
   }
 
   constexpr size_t footprint() const noexcept {
-    return tl::magic{.value = K2_INVOKE_JOB_WORKER_MAGIC}.footprint() + timeout.footprint() + request_ptr.footprint() + no_reply.footprint();
+    return tl::magic{.value = K2_INVOKE_JOB_WORKER_MAGIC}.footprint() + timeout.footprint() + request_ptr.footprint() + no_reply.footprint() +
+           shared_memory_piece_is_external.footprint();
   }
 };
 
