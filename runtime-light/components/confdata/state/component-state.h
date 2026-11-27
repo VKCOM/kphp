@@ -29,8 +29,8 @@ private:
   static constexpr auto DEFAULT_INIT_INSTANCE_ALLOCATOR_SIZE{static_cast<size_t>(64U * 1024U * 1024U)};    // 64MiB
   /** Leaves the same five-percent runway between legacy kPHP's hard OOM threshold and its memory limit. */
   static constexpr size_t DEFAULT_OOM_HANDLING_SIZE_DIVISOR{20};
-  /** Twenty-percent of the instance memory. */
-  static constexpr size_t DEFAULT_INSTANCE_OOM_HANDLING_SIZE_DIVISOR{5};
+  /** Five-percent of the instance memory. */
+  static constexpr size_t DEFAULT_INSTANCE_OOM_HANDLING_SIZE_DIVISOR{20};
 
 public:
   AllocatorState m_allocator_state{INIT_COMPONENT_ALLOCATOR_SIZE, DEFAULT_MIN_COMPONENT_EXTRA_MEMORY_POOL_SIZE, 0};
