@@ -473,6 +473,23 @@ int32_t k2_fopen(uint64_t* fd, const char* pathname, size_t pathname_len, const 
  */
 int32_t k2_opendir(uint64_t* dd, const char* path, size_t path_len);
 
+/**
+ * Semantically equivalent to libc's `mkdir` function with optional
+ * recursive directory creation.
+ *
+ * If `recursive` is true, creates all missing parent directories using
+ * the specified `mode` and succeeds if the target directory already exists.
+ * Permissions of existing directories are not modified.
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => `path` is NULL or `path_len` is 0.
+ * `EIO` => No underlying OS error code is available.
+ * Other => Any `errno` from libc's `mkdir`.
+ */
+int32_t k2_mkdir(const char* path, size_t path_len, mode_t mode, bool recursive);
+
 struct DirEntry {
   char* filename;
   size_t filename_len;

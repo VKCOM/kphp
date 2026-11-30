@@ -102,7 +102,8 @@ std::optional<image_info> get_gif_info(std::span<unsigned char> buf) noexcept {
   }};
 }
 
-std::optional<image_info> get_jpg_info(uint64_t file_size, size_t read_size, std::span<unsigned char> buf, const string& name, kphp::fs::file file) noexcept {
+std::optional<image_info> get_jpg_info(uint64_t file_size, size_t read_size, std::span<unsigned char> buf, const string& name, // NOLINT
+                                       kphp::fs::file file) noexcept {
   if (file_size > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
     kphp::log::warning("size of jpg file \"{}\" is more, than {}", name.c_str(), std::numeric_limits<size_t>::max());
     return std::nullopt;
@@ -231,7 +232,7 @@ std::optional<image_info> get_jpg_or_jpc_info(uint64_t file_size, size_t read_si
   }
 }
 
-std::optional<image_info> get_jp2_info(uint64_t file_size, size_t read_size, std::span<unsigned char> buf, kphp::fs::file file) noexcept {
+std::optional<image_info> get_jp2_info(uint64_t file_size, size_t read_size, std::span<unsigned char> buf, kphp::fs::file file) noexcept { // NOLINT
   if (read_size < 54 || std::strncmp(reinterpret_cast<const char*>(buf.data()), php_sig_jp2.begin(), sizeof(php_sig_jp2)) != 0) {
     return std::nullopt;
   }
@@ -438,7 +439,7 @@ namespace {
 // Common csv-parsing functionality for
 // * fgetcsv
 // The function is similar to `php_fgetcsv` function from https://github.com/php/php-src/blob/master/ext/standard/file.c
-Optional<array<mixed>> getcsv(const resource& stream, string buffer, char delimiter, char enclosure, char escape, mbstate_t* ps) noexcept {
+Optional<array<mixed>> getcsv(const resource& stream, string buffer, char delimiter, char enclosure, char escape, mbstate_t* ps) noexcept { // NOLINT
   kphp::log::assertion(ps != nullptr);
 
   array<mixed> answer{};
@@ -706,4 +707,13 @@ Optional<array<mixed>> f$fgetcsv(const resource& stream, int64_t length, string 
 
   mbstate_t ps{};
   return getcsv(stream, line_optional.val(), delimiter_char, enclosure_char, escape_char, std::addressof(ps));
+}
+
+bool f$mkdir(const string& path, int64_t mode, bool recursive) noexcept {
+  auto mkdir_result{k2::mkdir(std::string_view{path.c_str(), path.size()}, mode, recursive)};
+  if (!mkdir_result.has_value()) {
+    kphp::log::warning("failed to make directory: path -> {}, mode -> {:o}, error_code -> {}", path.c_str(), static_cast<mode_t>(mode), mkdir_result.error());
+  }
+
+  return mkdir_result.has_value();
 }

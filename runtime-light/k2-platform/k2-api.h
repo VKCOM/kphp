@@ -217,6 +217,13 @@ inline auto opendir(std::string_view path) noexcept -> std::expected<k2::descrip
   return descriptor;
 }
 
+inline std::expected<void, int32_t> mkdir(std::string_view path, mode_t mode, bool recursive) noexcept {
+  if (auto error_code{k2_mkdir(path.data(), path.size(), mode, recursive)}; error_code != k2::errno_ok) [[unlikely]] {
+    return std::unexpected{error_code};
+  }
+  return {};
+}
+
 inline auto readdir(k2::descriptor descriptor) noexcept {
   static constexpr auto deleter_creator{
       [](size_t size, size_t align) noexcept { return [size, align](void* ptr) noexcept { k2::free_checked(ptr, size, align); }; }};
