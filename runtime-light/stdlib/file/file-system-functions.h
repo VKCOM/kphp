@@ -282,3 +282,5 @@ Optional<string> f$fgets(const resource& stream, int64_t length = -1) noexcept;
 // don't forget to add "interruptible" to file-functions.txt when this function becomes a coroutine
 Optional<array<mixed>> f$fgetcsv(const resource& stream, int64_t length = 0, string delimiter = string{",", 1}, string enclosure = string{"\"", 1},
                                  string escape = string{"\\", 1}) noexcept;
+
+bool f$mkdir(const string& path, int64_t mode = 0777, bool recursive = false) noexcept;
