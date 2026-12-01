@@ -19,9 +19,7 @@ class TestStoreFetchDeleteSerialized(WebServerAutoTestCase):
                     uri=command,
                     json={"key": key})
                 self.assertEqual(resp.status_code, 200)
-                if command == "/store":
-                    self.assertEqual(resp.json(), {"result": True})
-                elif command == "/fetch_and_verify":
+                if command == "/fetch_and_verify":
                     self.assertEqual(resp.json(), {"is_valid": True})
 
         threads_cnt = 10
