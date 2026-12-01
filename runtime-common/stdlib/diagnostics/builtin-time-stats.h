@@ -8,8 +8,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <type_traits>
 #include <utility>
 
 #include "common/mixin/not_copyable.h"
@@ -76,55 +74,6 @@ private:
   std::chrono::steady_clock::time_point started_at_;
   bool is_running_{true};
 };
-
-// Attribution for synchronous network calls. This scope MUST NOT survive
-// a coroutine suspension. Async curl installs it separately in each callback.
-class BuiltinTimeNetworkScope final : vk::not_copyable {
-public:
-  explicit BuiltinTimeNetworkScope(BuiltinTimeGuard& timer) noexcept
-      : previous_(std::exchange(current_, &timer)) {}
-  ~BuiltinTimeNetworkScope() {
-    current_ = previous_;
-  }
-  static BuiltinTimeGuard* current() noexcept {
-    return current_;
-  }
-  static void reset() noexcept {
-    current_ = nullptr;
-  } // legacy fatal longjmp
-
-private:
-  inline static thread_local BuiltinTimeGuard* current_{nullptr};
-  BuiltinTimeGuard* previous_;
-};
-
-class BuiltinTimePauseGuard final : vk::not_copyable {
-public:
-  BuiltinTimePauseGuard(const BuiltinTimePauseGuard&) = delete;
-  BuiltinTimePauseGuard(BuiltinTimePauseGuard&&) = delete;
-  BuiltinTimePauseGuard& operator=(const BuiltinTimePauseGuard&) = delete;
-  BuiltinTimePauseGuard& operator=(BuiltinTimePauseGuard&&) = delete;
-
-  explicit BuiltinTimePauseGuard(BuiltinTimeGuard& timer) noexcept
-      : timer_{timer},
-        should_resume_{timer_.pause()} {}
-
-  ~BuiltinTimePauseGuard() {
-    if (should_resume_) {
-      timer_.resume();
-    }
-  }
-
-private:
-  BuiltinTimeGuard& timer_;
-  bool should_resume_;
-};
-
-template<typename F>
-auto call_with_paused_builtin_timer(BuiltinTimeGuard& timer, F&& f) noexcept(noexcept(std::invoke(std::forward<F>(f)))) -> std::invoke_result_t<F> {
-  BuiltinTimePauseGuard pause_guard{timer};
-  return std::invoke(std::forward<F>(f));
-}
 
 template<typename Method, size_t MethodCount>
 struct BuiltinTimeStats : vk::not_copyable {

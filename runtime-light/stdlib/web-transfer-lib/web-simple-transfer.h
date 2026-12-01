@@ -24,7 +24,7 @@
 
 namespace kphp::web::simple {
 
-inline auto open(transfer_backend backend, BuiltinTimeGuard* timer = nullptr) noexcept -> kphp::coro::task<std::expected<simple::transfer, error>> {
+inline auto open(transfer_backend backend) noexcept -> kphp::coro::task<std::expected<simple::transfer, error>> {
   auto& web_state{WebInstanceState::get()};
   auto session{web_state.session_get_or_init()};
   if (!session.has_value()) [[unlikely]] {
@@ -57,7 +57,6 @@ inline auto open(transfer_backend backend, BuiltinTimeGuard* timer = nullptr) no
   }
 
   auto result{transfer_open_resp.value};
-  details::subtract_network_wait(timer, result);
   if (std::holds_alternative<tl::WebError>(result)) {
     co_return std::unexpected{details::process_error(std::get<tl::WebError>(result))};
   }
@@ -75,8 +74,8 @@ inline auto open(transfer_backend backend, BuiltinTimeGuard* timer = nullptr) no
   co_return std::expected<simple::transfer, error>{descriptor};
 }
 
-inline auto perform(simple::transfer st, std::chrono::milliseconds timeout = std::chrono::milliseconds::zero(),
-                    BuiltinTimeGuard* timer = nullptr) noexcept -> kphp::coro::task<std::expected<response, error>> {
+inline auto perform(simple::transfer st,
+                    std::chrono::milliseconds timeout = std::chrono::milliseconds::zero()) noexcept -> kphp::coro::task<std::expected<response, error>> {
   auto& web_state{WebInstanceState::get()};
 
   auto& simple2config{web_state.simple_transfer2config};
@@ -97,10 +96,10 @@ inline auto perform(simple::transfer st, std::chrono::milliseconds timeout = std
   tl::storer tls{tl_perform.footprint()};
   tl_perform.store(tls);
 
-  co_return co_await details::process_simple_response(tls.view(), timer);
+  co_return co_await details::process_simple_response(tls.view());
 }
 
-inline auto get_response(simple::transfer st, BuiltinTimeGuard* timer = nullptr) noexcept -> kphp::coro::task<std::expected<response, error>> {
+inline auto get_response(simple::transfer st) noexcept -> kphp::coro::task<std::expected<response, error>> {
   auto& web_state{WebInstanceState::get()};
 
   if (!web_state.simple_transfer2config.contains(st.descriptor)) {
@@ -111,10 +110,10 @@ inline auto get_response(simple::transfer st, BuiltinTimeGuard* timer = nullptr)
   tl::storer tls{web_transfer_get_resp.footprint()};
   web_transfer_get_resp.store(tls);
 
-  co_return co_await details::process_simple_response(tls.view(), timer);
+  co_return co_await details::process_simple_response(tls.view());
 }
 
-inline auto reset(simple::transfer st, BuiltinTimeGuard* timer = nullptr) noexcept -> kphp::coro::task<std::expected<void, error>> {
+inline auto reset(simple::transfer st) noexcept -> kphp::coro::task<std::expected<void, error>> {
   auto& web_state{WebInstanceState::get()};
 
   if (!web_state.simple_transfer2config.contains(st.descriptor)) {
@@ -151,9 +150,7 @@ inline auto reset(simple::transfer st, BuiltinTimeGuard* timer = nullptr) noexce
     kphp::log::error("failed to parse response of Simple descriptor resetting");
   }
 
-  auto r{transfer_reset_resp.value};
-  details::subtract_network_wait(timer, r);
-  if (std::holds_alternative<tl::WebError>(r)) {
+  if (auto r{transfer_reset_resp.value}; std::holds_alternative<tl::WebError>(r)) {
     co_return std::unexpected{details::process_error(std::get<tl::WebError>(r))};
   }
 
@@ -165,7 +162,7 @@ inline auto reset(simple::transfer st, BuiltinTimeGuard* timer = nullptr) noexce
   co_return std::expected<void, error>{};
 }
 
-inline auto close(simple::transfer st, BuiltinTimeGuard* timer = nullptr) noexcept -> kphp::coro::task<std::expected<void, error>> {
+inline auto close(simple::transfer st) noexcept -> kphp::coro::task<std::expected<void, error>> {
   auto& web_state{WebInstanceState::get()};
 
   if (!web_state.simple_transfer2config.contains(st.descriptor)) {
@@ -184,8 +181,7 @@ inline auto close(simple::transfer st, BuiltinTimeGuard* timer = nullptr) noexce
   // Checking that Simple transfer is still held by some Composite transfer
   auto& composite_holder{web_state.simple_transfer2holder[st.descriptor]};
   if (composite_holder.has_value()) {
-    if (auto remove_res{co_await kphp::web::composite::remove(
-            kphp::web::composite::transfer{*composite_holder}, kphp::web::simple::transfer{st.descriptor}, timer)};
+    if (auto remove_res{co_await kphp::web::composite::remove(kphp::web::composite::transfer{*composite_holder}, kphp::web::simple::transfer{st.descriptor})};
         !remove_res.has_value()) {
       co_return std::move(remove_res);
     };
@@ -212,9 +208,7 @@ inline auto close(simple::transfer st, BuiltinTimeGuard* timer = nullptr) noexce
     kphp::log::error("failed to parse response of Simple descriptor closing");
   }
 
-  auto& r{transfer_close_resp.value};
-  details::subtract_network_wait(timer, r);
-  if (std::holds_alternative<tl::WebError>(r)) {
+  if (auto& r{transfer_close_resp.value}; std::holds_alternative<tl::WebError>(r)) {
     co_return std::unexpected{details::process_error(std::get<tl::WebError>(r))};
   }
 
