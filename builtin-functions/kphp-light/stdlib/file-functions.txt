@@ -56,6 +56,8 @@ function fgets ($stream ::: mixed, $length ::: int = -1) ::: string | false;
 
 function fgetcsv ($stream ::: mixed, $length ::: int = 0, $delimiter ::: string = ",", $enclosure ::: string = "\"", $escape ::: string = "\\") ::: mixed[] | false;
 
+function mkdir ($name ::: string, $mode ::: int = 0777, $recursive ::: bool = false) ::: bool;
+
 // === UNSUPPORTED ===
 /** @kphp-extern-func-info stub generation-required */
 function chmod ($name ::: string, $mode ::: int) ::: bool;
@@ -69,8 +71,6 @@ function filectime ($name ::: string) ::: int | false;
 function filemtime ($name ::: string) ::: int | false;
 /** @kphp-extern-func-info stub generation-required */
 function is_readable ($name ::: string) ::: bool;
-/** @kphp-extern-func-info stub generation-required */
-function mkdir ($name ::: string, $mode ::: int = 0777, $recursive ::: bool = false) ::: bool;
 /** @kphp-extern-func-info stub generation-required */
 function rename ($oldname ::: string, $newname ::: string) ::: bool;
 /** @kphp-extern-func-info stub generation-required */

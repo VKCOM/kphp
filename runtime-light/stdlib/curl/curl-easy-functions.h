@@ -219,8 +219,8 @@ inline auto curl_setopt_impl(kphp::web::curl::easy_type easy_id, int64_t option,
       easy_ctx.set_errno(kphp::web::curl::CURLE::OK);
       return true;
     }
-    array<string> arr_of_str{arr.size()};
-    auto i{0};
+    array<string> arr_of_str{array_size{arr.count(), true}};
+    int64_t i{0};
     for (auto p : arr) {
       arr_of_str[i++] = f$strval(p.get_value());
     }
@@ -420,7 +420,7 @@ inline auto f$curl_exec(kphp::web::curl::easy_type easy_id) noexcept -> kphp::co
   if (!curl_state.easy_ctx.has(easy_id)) {
     co_return false;
   }
-  auto res{co_await kphp::forks::id_managed(kphp::web::simple::perform(kphp::web::simple::transfer{easy_id}, &timer))};
+  auto res{co_await kphp::forks::id_managed(kphp::web::simple::perform(kphp::web::simple::transfer{easy_id}, std::chrono::milliseconds::zero(), &timer))};
   auto& easy_ctx{curl_state.easy_ctx.get_or_init(easy_id)};
   easy_ctx.has_been_executed = true;
   if (!res.has_value()) [[unlikely]] {
@@ -467,8 +467,8 @@ inline auto f$curl_reset(kphp::web::curl::easy_type easy_id) noexcept -> kphp::c
 
 inline auto f$curl_exec_concurrently(kphp::web::curl::easy_type easy_id, double timeout_sec = 1.0) noexcept -> kphp::coro::task<Optional<string>> {
   auto timer{CurlTimeInstanceState::get().write(CurlBuiltin::curl_exec_concurrently)};
-  using duration_type = std::chrono::seconds;
-  auto timeout{std::chrono::duration_cast<duration_type>(std::chrono::duration<double>{timeout_sec})};
+  using duration_type = std::chrono::duration<double>;
+  auto timeout{duration_type{timeout_sec}};
   if (timeout == duration_type::zero()) {
     co_return false;
   }
@@ -484,10 +484,11 @@ inline auto f$curl_exec_concurrently(kphp::web::curl::easy_type easy_id, double 
   constexpr auto DEFAULT_TIMEOUT{MAX_TIMEOUT};
 
   timeout = (std::clamp(timeout, duration_type::zero(), MAX_TIMEOUT) != timeout) ? DEFAULT_TIMEOUT : timeout;
+  const auto timeout_ms{std::chrono::ceil<std::chrono::milliseconds>(timeout)};
 
   auto& easy_ctx{curl_state.easy_ctx.get_or_init(easy_id)};
   auto sched_res{co_await kphp::coro::io_scheduler::get().schedule(
-      kphp::forks::id_managed(kphp::web::simple::perform(kphp::web::simple::transfer{easy_id}, &timer)), timeout)};
+      kphp::forks::id_managed(kphp::web::simple::perform(kphp::web::simple::transfer{easy_id}, timeout_ms, &timer)), timeout_ms)};
   if (!sched_res.has_value()) [[unlikely]] {
     kphp::web::curl::print_debug(
         "could not execute curl easy handle concurrently",
