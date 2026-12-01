@@ -20,7 +20,7 @@ function main() {
       test_polymorphic_store();
       return;
     }
-    case "/polymorphic_store_and_verify": {
+    case "/polymorphic_fetch_and_modify": {
       test_polymorphic_fetch_and_modify();
       return;
     }

@@ -13,7 +13,7 @@ class TestPolymorphic(WebServerAutoTestCase):
         self.web_server.assert_log(["successfully store SimpleType", "successfully store ComplexType", "successfully store CompletelyComplexType"])
         for i in range(10):
             resp = self.web_server.http_post(
-                uri='/polymorphic_store_and_verify'
+                uri='/polymorphic_fetch_and_modify'
             )
             self.assertEqual(resp.status_code, 200)
             self.web_server.assert_log(["successfully fetch SimpleType", "successfully fetch ComplexType", "successfully fetch CompletelyComplexType"])
