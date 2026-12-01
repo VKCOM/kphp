@@ -183,11 +183,11 @@ auto update(std::string_view confdata_proxy_actor, kphp::confdata::pagination& f
     co_return std::unexpected{kphp::confdata::subscribe_error::not_synced};
   }
 
-  for (;;) {
+  for (auto& io_scheduler{kphp::coro::io_scheduler::get()};;) {
     if (auto expected{co_await subscribe(confdata_proxy_actor, from, event_handler)}; !expected) [[unlikely]] {
       co_return std::unexpected{expected.error()};
     }
-    co_await kphp::coro::io_scheduler::get().schedule(UPDATE_INTERVAL);
+    co_await io_scheduler.schedule(UPDATE_INTERVAL);
   }
 }
 
