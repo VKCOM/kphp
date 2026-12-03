@@ -75,6 +75,12 @@ public:
     return static_cast<size_t>(memory_end_ - memory_current_) >= aligned_size || huge_pieces_.has_memory_for(aligned_size);
   }
 
+  bool is_enough_memory_with_reserve_for(size_t size, size_t reserved_size) const noexcept {
+    const auto& stats = get_memory_stats();
+    const size_t threshold = stats.memory_limit - reserved_size;
+    return stats.memory_used < threshold && size <= threshold - stats.memory_used && is_enough_memory_for(size);
+  }
+
   extra_memory_pool* get_extra_memory_head() noexcept {
     return extra_memory_head_;
   }

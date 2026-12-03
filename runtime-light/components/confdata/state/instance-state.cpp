@@ -378,20 +378,32 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
   // kPHP scans the encoded snapshot before materializing it so wildcard arrays
   // can reserve sufficient capacity before insertion. Retain the paginated
   // proxy responses and replay those same bytes after collecting size hints.
-  kphp::confdata::storage::sync_size_hints size_hints{};
+  kphp::confdata::storage::sync_size_hints size_hints{ComponentState::get().m_instance_oom_handling_size};
+  bool size_hints_fit{true};
 
-  auto snapshot{co_await kphp::confdata::sync(confdata_proxy_actor, [&size_hints](std::span<const tl::confdata::KeyValuePair> events) noexcept {
-    for (const auto& event : events) {
-      if (!event.inner.value.value.empty()) {
-        size_hints.add(event.inner.key.value);
-      }
-    }
-    return true;
-  })};
+  auto snapshot{
+      co_await kphp::confdata::sync(confdata_proxy_actor, [&size_hints, &size_hints_fit](std::span<const tl::confdata::KeyValuePair> events) noexcept {
+        for (const auto& event : events) {
+          if (!event.inner.value.value.empty() && !size_hints.add(event.inner.key.value)) [[unlikely]] {
+            size_hints_fit = false;
+            return false;
+          }
+        }
+
+        return true;
+      })};
+
   if (!snapshot) [[unlikely]] {
+    auto error{snapshot.error()};
+    if (!size_hints_fit) [[unlikely]] {
+      kphp::log::warning("snapshot size hints don't fit into the instance memory");
+      error = kphp::confdata::subscribe_error::not_enough_memory;
+    }
+
     co_return std::unexpected{
-        confdata_sync_error{.m_stage = confdata_sync_error::stage::synchronization, .m_code = static_cast<int32_t>(std::to_underlying(snapshot.error()))}};
+        confdata_sync_error{.m_stage = confdata_sync_error::stage::synchronization, .m_code = static_cast<int32_t>(std::to_underlying(error))}};
   }
+
   size_hints.finish();
 
   size_t encoded_bytes{};
