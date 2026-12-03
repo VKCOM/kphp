@@ -6,14 +6,26 @@
 
 #include <cstdint>
 #include <expected>
+#include <format>
+#include <iterator>
+#include <string_view>
 #include <utility>
 
+#include "runtime-common/core/allocator/script-allocator.h"
 #include "runtime-common/core/runtime-core.h"
+#include "runtime-common/core/std/containers.h"
 #include "runtime-light/components/kphp/state/instance-state.h"
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
 
 namespace kphp::jw {
+
+inline kphp::stl::string<kphp::memory::script_allocator> make_shared_memory_key(uint64_t suffix) noexcept {
+  static constexpr std::string_view SHARED_MEMORY_NAME_PREFIX{"#job-worker/"};
+  kphp::stl::string<kphp::memory::script_allocator> key;
+  std::format_to(std::back_inserter(key), "{}{:016x}", SHARED_MEMORY_NAME_PREFIX, suffix);
+  return key;
+}
 
 std::expected<kphp::coro::task<>, JobWorkerError> send_response(const class_instance<C$KphpJobWorkerResponse>& response) noexcept;
 kphp::coro::task<> send_error_response(JobWorkerError error_code, const char* message) noexcept;

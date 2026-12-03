@@ -6,7 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
+#include <string_view>
 #include <variant>
 
 #include "common/containers/final_action.h"
@@ -50,7 +50,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     return;
   }
 
-  const auto shared_memory{k2::shared_memory_get(std::to_string(invoke_request.request_ptr.value))};
+  const auto shared_memory{k2::shared_memory_get(kphp::jw::make_shared_memory_key(invoke_request.request_key_suffix.value))};
   if (!shared_memory.has_value() || shared_memory->size() < sizeof(class_instance<C$KphpJobWorkerRequest>)) [[unlikely]] {
     kphp::log::error("failed to retrieve a job worker request from shared memory");
     return;
@@ -68,7 +68,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
       return;
     }
 
-    const auto common_memory{k2::shared_memory_get(std::to_string(reinterpret_cast<std::uintptr_t>(common_piece.get())))};
+    const auto common_memory{k2::shared_memory_get(kphp::jw::make_shared_memory_key(reinterpret_cast<uint64_t>(common_piece.get())))};
     if (!common_memory.has_value() || common_memory->size() < sizeof(class_instance<C$KphpJobWorkerSharedMemoryPiece>)) [[unlikely]] {
       kphp::log::error("failed to retrieve common job worker shared memory");
       return;
