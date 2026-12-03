@@ -12,17 +12,14 @@
 #include "common/algorithms/hashes.h"
 #include "runtime-common/core/class-instance/refcountable-php-classes.h"
 #include "runtime-common/core/runtime-core.h"
+#include "runtime-light/stdlib/visitors/instance-deep-copy-visitor.h"
+#include "runtime-light/stdlib/visitors/instance-deep-estimate-size-visitor.h"
 
 inline constexpr int64_t JOB_WORKER_VALID_JOB_ID_RANGE_START = 0;
 inline constexpr int64_t JOB_WORKER_INVALID_JOB_ID = -1;
 
 class ToArrayVisitor;
 class CommonMemoryEstimateVisitor;
-
-namespace kphp::visitors {
-class instance_deep_copy_visitor;
-class instance_deep_estimate_size_visitor;
-} // namespace kphp::visitors
 
 namespace job_worker_impl_ {
 
@@ -78,6 +75,19 @@ struct C$KphpJobWorkerResponseError : public refcountable_polymorphic_php_classe
   string error;
   int64_t error_code{};
 
+  template<class Visitor>
+  void generic_accept(Visitor&& visitor) noexcept {
+    visitor("error", error);
+  }
+
+  void accept(kphp::visitors::instance_deep_copy_visitor& visitor) noexcept override {
+    generic_accept(visitor);
+  }
+
+  void accept(kphp::visitors::instance_deep_estimate_size_visitor& visitor) noexcept override {
+    generic_accept(visitor);
+  }
+
   const char* get_class() const noexcept override {
     return "KphpJobWorkerResponseError";
   }
@@ -96,7 +106,8 @@ struct C$KphpJobWorkerResponseError : public refcountable_polymorphic_php_classe
   }
 };
 
-inline class_instance<C$KphpJobWorkerResponseError> f$KphpJobWorkerResponseError$$__construct(class_instance<C$KphpJobWorkerResponseError> v$this) noexcept {
+inline class_instance<C$KphpJobWorkerResponseError>
+f$KphpJobWorkerResponseError$$__construct(class_instance<C$KphpJobWorkerResponseError> v$this) noexcept { // NOLINT
   return v$this;
 }
 
