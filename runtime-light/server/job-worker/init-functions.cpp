@@ -88,12 +88,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     }
 
     auto exit{vk::final_action{[]() { k2::exit(1); }}};
-    if (state.no_reply) {
-      co_return;
-    }
-    if (auto cleanup{kphp::jw::send_response(kphp::jw::make_job_worker_error(-102, "job worker timeout"))}; cleanup.has_value()) {
-      co_await std::move(*cleanup);
-    }
+    co_await kphp::jw::send_error_response(JobWorkerError::timeout_error, "job worker timeout");
   }(timeout));
 }
 
