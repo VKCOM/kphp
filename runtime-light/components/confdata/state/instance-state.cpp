@@ -380,7 +380,6 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
   // proxy responses and replay those same bytes after collecting size hints.
   kphp::confdata::storage::sync_size_hints size_hints{ComponentState::get().m_instance_oom_handling_size};
   bool size_hints_fit{true};
-
   auto snapshot{
       co_await kphp::confdata::sync(confdata_proxy_actor, [&size_hints, &size_hints_fit](std::span<const tl::confdata::KeyValuePair> events) noexcept {
         for (const auto& event : events) {
@@ -392,7 +391,6 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
 
         return true;
       })};
-
   if (!snapshot) [[unlikely]] {
     auto error{snapshot.error()};
     if (!size_hints_fit) [[unlikely]] {

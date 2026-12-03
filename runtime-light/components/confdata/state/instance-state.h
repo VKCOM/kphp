@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "common/mixin/not_copyable.h"
+#include "runtime-common/core/allocator/pool-allocator.h"
 #include "runtime-common/core/allocator/script-allocator.h"
 #include "runtime-common/core/std/containers.h"
 #include "runtime-light/allocator/allocator-state.h"
@@ -41,8 +42,7 @@ private:
   class reader_session;
 
   // === MEMBERS ==================================================================================
-  static constexpr auto INIT_INSTANCE_COROUTINE_ALLOCATOR_SIZE{static_cast<size_t>(16U * 1024U * 1024U)};               // 16MiB
-  static constexpr auto DEFAULT_MIN_INSTANCE_EXTRA_COROUTINE_MEMORY_POOL_SIZE{static_cast<size_t>(1U * 1024U * 1024U)}; // 1MiB
+  static constexpr auto INSTANCE_COROUTINE_ALLOCATOR_SIZE{static_cast<size_t>(16U * 1024U * 1024U)}; // 16MiB
 
   const ComponentState& m_component_state{ComponentState::get()};
 
@@ -67,7 +67,7 @@ private:
   std::optional<int64_t> m_update_failure_old_offset; // We only report the last old offset
 
 public:
-  kphp::coro::instance_state m_coroutine_instance_state{INIT_INSTANCE_COROUTINE_ALLOCATOR_SIZE, DEFAULT_MIN_INSTANCE_EXTRA_COROUTINE_MEMORY_POOL_SIZE, 0};
+  kphp::coro::instance_state m_coroutine_instance_state{kphp::memory::fixed_size_tag{}, INSTANCE_COROUTINE_ALLOCATOR_SIZE, 0};
   kphp::coro::io_scheduler m_io_scheduler{m_coroutine_instance_state};
 
   StringInstanceState m_string_state;
