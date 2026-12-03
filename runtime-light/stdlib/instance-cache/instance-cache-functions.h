@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "common/algorithms/hashes.h"
+#include "runtime-common/core/allocator/pool-allocator.h"
 #include "runtime-common/core/runtime-core.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
@@ -85,9 +86,9 @@ bool f$instance_cache_store(const string& key, class_instance<InstanceType> inst
   // deep-copies the object graph into the inner area and rewrites the instance's fields to point at the copies,
   // so the whole graph ends up inside the shared-memory block.
   // All copies are pinned with ExtraRefCnt::for_instance_cache and are never freed individually -- the platform owns the block.
-  kphp::visitors::instance_deep_copy_visitor copy_visitor{std::span{std::next(mem, hash_size + instance_size), estimated_size},
-                                                          ExtraRefCnt::for_instance_cache};
-  if (!copy_visitor.process_instance(instance)) [[unlikely]] {
+  kphp::memory::pool_allocator allocator{kphp::memory::pool_allocator::external_memory{}, std::next(mem, hash_size + instance_size), estimated_size,
+                                         /*oom_handling_mem_size=*/0};
+  if (!kphp::visitors::copy_instance_into_pool(instance, allocator, ExtraRefCnt::for_instance_cache)) [[unlikely]] {
     kphp::log::assertion(k2::shared_memory_release(mem).has_value());
     kphp::log::warning("instance_cache_store. failed to deep-copy instance into shared memory: estimated size -> {}, key -> {}", estimated_size, key.c_str());
     return false;
