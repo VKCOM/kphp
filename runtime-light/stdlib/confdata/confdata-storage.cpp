@@ -176,7 +176,8 @@ storage::sample::sample(resource_type& resource) noexcept
       m_retired_allocations{resource} {}
 
 storage::sync_size_hints::sync_size_hints(size_t reserved_memory_size) noexcept
-    : m_hints{hint_map::allocator_type{RuntimeAllocator::get().get_memory_resource()}},
+    : runtime_allocator{RuntimeAllocator::get()},
+      m_hints{hint_map::allocator_type{runtime_allocator.get_memory_resource()}},
       m_reserved_memory_size{reserved_memory_size} {}
 
 auto storage::sync_size_hints::add_section(std::string_view section) noexcept -> bool {
@@ -186,7 +187,7 @@ auto storage::sync_size_hints::add_section(std::string_view section) noexcept ->
   }
 
   constexpr auto node_bytes{hint_map::allocator_type::max_value_type_size()};
-  if (!RuntimeAllocator::get().get_memory_resource().is_enough_memory_with_reserve_for(node_bytes + section.size() + 1, m_reserved_memory_size)) [[unlikely]] {
+  if (!runtime_allocator.get_memory_resource().is_enough_memory_with_reserve_for(node_bytes + section.size() + 1, m_reserved_memory_size)) [[unlikely]] {
     return false;
   }
 

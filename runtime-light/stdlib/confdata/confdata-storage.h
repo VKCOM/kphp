@@ -221,6 +221,7 @@ class storage::sync_size_hints final : private vk::not_copyable {
 
   using hint_map = memory_resource::stl::map<hint_string, size_t, resource_type, transparent_comparator>;
 
+  RuntimeAllocator& runtime_allocator;
   hint_map m_hints;
   size_t m_reserved_memory_size;
   bool m_finished{};

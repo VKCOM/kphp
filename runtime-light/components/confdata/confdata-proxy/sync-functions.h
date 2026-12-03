@@ -57,8 +57,6 @@ namespace details {
 inline constexpr size_t MIN_ENCODED_PAIR_SIZE{tl::confdata::KeyValuePair{}.footprint()};
 inline constexpr size_t MAX_DECODED_BYTES_PER_ENCODED_BYTE{(sizeof(tl::confdata::KeyValuePair) + MIN_ENCODED_PAIR_SIZE - 1) / MIN_ENCODED_PAIR_SIZE};
 
-// The reserved final part of the instance memory is left for service allocations that happen while a response is processed,
-// which are not accounted for in the required bytes.
 inline auto has_memory_for_subscribe_response_process(size_t response_size) noexcept -> bool {
   static constexpr size_t MEMORY_BYTES_PER_RESPONSE_BYTE{1 + MAX_DECODED_BYTES_PER_ENCODED_BYTE};
 
