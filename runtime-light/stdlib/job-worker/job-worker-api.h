@@ -5,12 +5,16 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 #include "runtime-common/core/runtime-core.h"
 #include "runtime-light/components/kphp/state/instance-state.h"
+#include "runtime-light/coroutine/task.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
 
 namespace kphp::jw {
+
+std::optional<kphp::coro::task<>> send_response(const class_instance<C$KphpJobWorkerResponse>& response) noexcept;
 
 inline class_instance<C$KphpJobWorkerResponse> make_job_worker_error(int64_t error_code, const char* error_message) noexcept {
   auto error{make_instance<C$KphpJobWorkerResponseError>()};
