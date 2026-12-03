@@ -44,7 +44,11 @@ struct SendableBase : virtual abstract_refcountable_php_interface {
 } // namespace job_worker_impl_
 
 enum class JobWorkerError : int16_t {
+  timeout_error = -102,
+  exception_error = -103,
+  nothing_replied_error = -2001,
   store_response_incorrect_call_error = -3000,
+  store_response_too_big_error = -3002,
   store_response_cant_send_error = -3003,
 };
 
