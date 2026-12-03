@@ -14,7 +14,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -100,7 +99,7 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
   std::construct_at(reinterpret_cast<instance_type*>(mem), std::move(instance_copy));
 
   auto* wrapper{reinterpret_cast<instance_type*>(mem)}; // NOLINT(performance-no-int-to-ptr)
-  const auto key{std::to_string(reinterpret_cast<std::uintptr_t>(wrapper->get()))};
+  const auto key{kphp::jw::make_shared_memory_key(reinterpret_cast<uint64_t>(wrapper->get()))};
   if (!alloc_result->publish(key, 0, publish_as_mut, true).has_value()) {
     return std::unexpected{InstancePublishError::publish_failed};
   }
@@ -132,7 +131,7 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, d
     return false;
   }
   tl::K2InvokeJobWorkerRequest{.timeout = {.value = timeout_s},
-                               .request_ptr = {.value = reinterpret_cast<std::uintptr_t>(request_wrapper.get())},
+                               .request_key_suffix = {.value = reinterpret_cast<uint64_t>(request_wrapper.get())},
                                .no_reply = {.value = no_reply},
                                .shared_memory_piece_is_external = {.value = shared_memory_piece_is_external}}
       .store(tls);
@@ -161,11 +160,11 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, d
 
     tl::fetcher response_fetcher{std::span<const std::byte>{response_buffer}};
     tl::K2InvokeJobWorkerResponse tl_response{};
-    if (!tl_response.fetch(response_fetcher) || tl_response.response_ptr.value == 0) {
+    if (!tl_response.fetch(response_fetcher) || tl_response.response_key_suffix.value == 0) {
       co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
     }
 
-    auto expected_result{k2::shared_memory_get(std::to_string(tl_response.response_ptr.value))};
+    auto expected_result{k2::shared_memory_get(kphp::jw::make_shared_memory_key(tl_response.response_key_suffix.value))};
     if (!expected_result.has_value()) {
       co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
     }
@@ -348,7 +347,7 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
 
   tl::storer tls{};
   auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(expected_response_shared_memory->get())};
-  tl::K2InvokeJobWorkerResponse{.response_ptr = {.value = reinterpret_cast<std::uintptr_t>(response_wrapper->get())}}.store(tls);
+  tl::K2InvokeJobWorkerResponse{.response_key_suffix = {.value = reinterpret_cast<uint64_t>(response_wrapper->get())}}.store(tls);
 
   if (auto expected_result{stream.write_non_blocking(tls.view())}; !expected_result.has_value() || expected_result.value() != tls.view().size()) [[unlikely]] {
     return std::unexpected{JobWorkerError::store_response_cant_send_error};
