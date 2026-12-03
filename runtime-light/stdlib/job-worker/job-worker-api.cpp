@@ -352,7 +352,6 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
   if (auto expected_result{stream.write_non_blocking(tls.view())}; !expected_result.has_value() || expected_result.value() != tls.view().size()) [[unlikely]] {
     return std::unexpected{JobWorkerError::store_response_cant_send_error};
   }
-  jw_server_state.job_done.set();
 
   // === *** ============================
   return [](kphp::component::stream stream, k2::shared_memory_owner response_shared_memory) noexcept -> kphp::coro::task<> {

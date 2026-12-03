@@ -92,4 +92,9 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
   }(timeout));
 }
 
+kphp::coro::task<> finalize_server() noexcept {
+  JobWorkerServerInstanceState::get().job_done.set();
+  co_await send_error_response(JobWorkerError::nothing_replied_error, "nothing replied");
+}
+
 } // namespace kphp::jw
