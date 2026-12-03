@@ -57,22 +57,8 @@ namespace details {
 inline constexpr size_t MIN_ENCODED_PAIR_SIZE{tl::confdata::KeyValuePair{}.footprint()};
 inline constexpr size_t MAX_DECODED_BYTES_PER_ENCODED_BYTE{(sizeof(tl::confdata::KeyValuePair) + MIN_ENCODED_PAIR_SIZE - 1) / MIN_ENCODED_PAIR_SIZE};
 
-// Checks that `required_bytes` can be allocated without pushing the instance memory usage into its reserved final part.
-// The reserved part is left for service allocations that happen while a response is processed, which are not accounted for in `required_bytes`.
-inline auto has_memory_below_oom_threshold(size_t required_bytes) noexcept -> bool {
-  auto& memory_resource{RuntimeAllocator::get().get_memory_resource()};
-  const auto& stats{memory_resource.get_memory_stats()};
-  const size_t threshold{stats.memory_limit - ComponentState::get().m_instance_oom_handling_size};
-  if (stats.memory_used >= threshold || required_bytes > threshold - stats.memory_used) {
-    return false;
-  }
-
-  // `is_enough_memory_for` is a sufficient condition for the allocation: if a single free block can hold `required_bytes`, the
-  // allocations are carved out of it one after another. The converse does not hold (the allocator may still succeed by
-  // defragmenting or by combining several blocks), so the check may reject an allocation that would have fit.
-  return memory_resource.is_enough_memory_for(required_bytes);
-}
-
+// The reserved final part of the instance memory is left for service allocations that happen while a response is processed,
+// which are not accounted for in the required bytes.
 inline auto has_memory_for_subscribe_response_process(size_t response_size) noexcept -> bool {
   static constexpr size_t MEMORY_BYTES_PER_RESPONSE_BYTE{1 + MAX_DECODED_BYTES_PER_ENCODED_BYTE};
 
@@ -82,7 +68,8 @@ inline auto has_memory_for_subscribe_response_process(size_t response_size) noex
     return false;
   }
 
-  return has_memory_below_oom_threshold(response_size * MEMORY_BYTES_PER_RESPONSE_BYTE);
+  return RuntimeAllocator::get().get_memory_resource().is_enough_memory_with_reserve_for(response_size * MEMORY_BYTES_PER_RESPONSE_BYTE,
+                                                                                         ComponentState::get().m_instance_oom_handling_size);
 }
 
 inline auto has_memory_for_page_replay(size_t page_size) noexcept -> bool {
@@ -91,7 +78,8 @@ inline auto has_memory_for_page_replay(size_t page_size) noexcept -> bool {
     return false;
   }
 
-  return has_memory_below_oom_threshold(page_size * MAX_DECODED_BYTES_PER_ENCODED_BYTE);
+  return RuntimeAllocator::get().get_memory_resource().is_enough_memory_with_reserve_for(page_size * MAX_DECODED_BYTES_PER_ENCODED_BYTE,
+                                                                                         ComponentState::get().m_instance_oom_handling_size);
 }
 
 } // namespace details
