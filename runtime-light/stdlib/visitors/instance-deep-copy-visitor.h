@@ -4,9 +4,9 @@
 
 #pragma once
 
-#include <cstddef>
-#include <span>
+#include <utility>
 
+#include "runtime-common/core/allocator/platform-allocator.h"
 #include "runtime-common/core/allocator/pool-allocator.h"
 #include "runtime-common/core/allocator/runtime-allocator.h"
 #include "runtime-common/core/runtime-core.h"
@@ -16,8 +16,8 @@
 
 namespace kphp::visitors {
 
-// deep-copies an instance graph into a caller-provided memory block (e.g. shared memory), rewriting the original's fields to point at the copies.
-// Copies are pinned with memory_ref_cnt (e.g. ExtraRefCnt::for_instance_cache) and never freed individually.
+// deep-copies an instance graph using the active runtime allocator, rewriting the instance to point at the copies.
+// a nonzero memory_ref_cnt pins the copies so that they are never freed individually.
 class instance_deep_copy_visitor final : kphp::visitors::instance_deep_basic_visitor<instance_deep_copy_visitor> {
 public:
   friend class kphp::visitors::instance_deep_basic_visitor<instance_deep_copy_visitor>;
@@ -33,9 +33,8 @@ public:
   instance_deep_copy_visitor& operator=(instance_deep_copy_visitor&&) = delete;
   ~instance_deep_copy_visitor() = default;
 
-  explicit instance_deep_copy_visitor(std::span<std::byte> memory_pool_buffer, ExtraRefCnt memory_ref_cnt) noexcept
-      : Basic{*this, memory_ref_cnt},
-        allocator{kphp::memory::pool_allocator::external_memory{}, memory_pool_buffer.data(), memory_pool_buffer.size(), /*oom_handling_mem_size=*/0} {}
+  explicit instance_deep_copy_visitor(ExtraRefCnt memory_ref_cnt = ExtraRefCnt::extra_ref_cnt_value(0)) noexcept
+      : Basic{*this, memory_ref_cnt} {}
 
   template<class T>
   bool process(array<T>& arr) noexcept {
@@ -43,7 +42,7 @@ public:
       return true;
     }
 
-    RuntimeAllocator::get().with_allocator(allocator, [&arr]() noexcept { arr.mutate_if_shared(); });
+    arr.mutate_if_shared();
 
     // copying an empty array yields the global empty-array singleton instead of a real copy -- nothing left to deep-copy
     if (arr.is_reference_counter(ExtraRefCnt::for_global_const)) {
@@ -65,7 +64,7 @@ public:
       return true;
     }
 
-    RuntimeAllocator::get().with_allocator(allocator, [&str]() noexcept { str.make_not_shared(); });
+    str.make_not_shared();
 
     // make_not_shared may turn str back into a constant (e.g. empty or single-char strings are cached globally) -- check again
     if (str.is_reference_counter(ExtraRefCnt::for_global_const)) {
@@ -112,7 +111,7 @@ private:
       return true;
     }
 
-    RuntimeAllocator::get().with_allocator(allocator, [&instance]() noexcept { instance = instance.virtual_builtin_clone(); });
+    instance = instance.virtual_builtin_clone();
     copied_instance_ptr = instance.get_base_raw_ptr();
 
     if (const auto extra_ref_cnt{get_memory_ref_cnt()}; extra_ref_cnt != 0) {
@@ -121,8 +120,22 @@ private:
     return Basic::process(instance);
   }
 
-  kphp::memory::pool_allocator allocator;
-  kphp::stl::unordered_map<void*, void*, kphp::memory::script_allocator> copied_instances_table;
+  kphp::stl::unordered_map<void*, void*, kphp::memory::platform_allocator> copied_instances_table;
 };
+
+// Keep the source alive under its original allocator and replace it only after a successful copy.
+// The result is pinned because later destruction runs under the caller's allocator, not the destination pool.
+template<class I>
+bool copy_instance_into_pool(class_instance<I>& instance, kphp::memory::pool_allocator& allocator, ExtraRefCnt memory_ref_cnt) noexcept {
+  kphp::log::assertion(memory_ref_cnt != 0);
+  class_instance<I> copy{instance};
+  instance_deep_copy_visitor visitor{memory_ref_cnt};
+  bool result{};
+  RuntimeAllocator::get().with_allocator(allocator, [&]() noexcept { result = visitor.process_instance(copy); });
+  if (result) {
+    instance = std::move(copy);
+  }
+  return result;
+}
 
 } // namespace kphp::visitors
