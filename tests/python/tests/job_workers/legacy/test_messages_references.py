@@ -1,11 +1,11 @@
 import pytest
 from multiprocessing.dummy import Pool as ThreadPool
 
-from python.lib.testcase import WebServerAutoTestCase
+from .. import JobWorkersTestCase
 
 
 @pytest.mark.k2_skip_suite
-class TestMessagesReferences(WebServerAutoTestCase):
+class TestMessagesReferences(JobWorkersTestCase):
     @classmethod
     def extra_class_setup(cls):
         cls.web_server.update_options({
