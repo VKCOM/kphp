@@ -209,7 +209,7 @@ inline auto storage::memory() const noexcept -> std::span<const std::byte> {
  * outgrow the reserved capacity.
  */
 class storage::sync_size_hints final : private vk::not_copyable {
-  using hint_string = kphp::stl::string<kphp::memory::script_allocator>;
+  using hint_string = memory_resource::stl::string<resource_type>;
 
   struct transparent_comparator final {
     using is_transparent = void;
@@ -219,20 +219,33 @@ class storage::sync_size_hints final : private vk::not_copyable {
     }
   };
 
-  using hint_map = kphp::stl::map<hint_string, size_t, kphp::memory::script_allocator, transparent_comparator>;
+  using hint_map = memory_resource::stl::map<hint_string, size_t, resource_type, transparent_comparator>;
 
+  RuntimeAllocator& m_runtime_allocator;
   hint_map m_hints;
+  size_t m_reserved_memory_size;
   bool m_finished{};
 
-  auto add_section(std::string_view section) noexcept -> void;
+  [[nodiscard]] auto add_section(std::string_view section) noexcept -> bool;
   auto section_size(std::string_view section) const noexcept -> size_t;
 
   friend class storage;
   friend class editor;
 
 public:
-  /** Accounts one non-deleted snapshot key. */
-  auto add(std::string_view key) noexcept -> void;
+  /**
+   * The hints live in the instance memory and are not bounded by the received snapshot, so they must not
+   * consume the `reserved_memory_size` bytes that the caller keeps for the rest of the sync.
+   */
+  explicit sync_size_hints(size_t reserved_memory_size) noexcept;
+
+  /**
+   * Accounts one non-deleted snapshot key.
+   *
+   * Returns false if a hint doesn't fit into the memory left, in which case the key is not accounted
+   * and the hints must be discarded.
+   */
+  [[nodiscard]] auto add(std::string_view key) noexcept -> bool;
   /** Completes the pass and prepares hints for lookups by a sync editor. */
   auto finish() noexcept -> void;
 };
