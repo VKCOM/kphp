@@ -378,10 +378,11 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
   // kPHP scans the encoded snapshot before materializing it so wildcard arrays
   // can reserve sufficient capacity before insertion. Retain the paginated
   // proxy responses and replay those same bytes after collecting size hints.
-  kphp::confdata::storage::sync_size_hints size_hints{ComponentState::get().m_instance_oom_handling_size};
+  kphp::confdata::storage::sync_size_hints size_hints{m_component_state.m_instance_oom_handling_size};
   bool size_hints_fit{true};
-  auto snapshot{
-      co_await kphp::confdata::sync(confdata_proxy_actor, [&size_hints, &size_hints_fit](std::span<const tl::confdata::KeyValuePair> events) noexcept {
+  auto snapshot{co_await kphp::confdata::sync(
+      confdata_proxy_actor,
+      [&size_hints, &size_hints_fit](std::span<const tl::confdata::KeyValuePair> events) noexcept {
         for (const auto& event : events) {
           if (!event.inner.value.value.empty() && !size_hints.add(event.inner.key.value)) [[unlikely]] {
             size_hints_fit = false;
@@ -390,7 +391,8 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
         }
 
         return true;
-      })};
+      },
+      m_component_state.m_instance_oom_handling_size)};
   if (!snapshot) [[unlikely]] {
     auto error{snapshot.error()};
     if (!size_hints_fit) [[unlikely]] {
@@ -422,9 +424,11 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
 
   auto sync_editor{piece.storage().start_sync(size_hints)};
   const auto replay_result{kphp::confdata::replay(
-      std::move(snapshot->m_pages), [this, &storage = piece.storage(), &sync_editor](std::span<const tl::confdata::KeyValuePair> events) noexcept {
+      std::move(snapshot->m_pages),
+      [this, &storage = piece.storage(), &sync_editor](std::span<const tl::confdata::KeyValuePair> events) noexcept {
         return apply_events(storage, sync_editor, events);
-      })};
+      },
+      m_component_state.m_instance_oom_handling_size)};
   if (!replay_result) [[unlikely]] {
     sync_editor.cancel();
     co_return std::unexpected{
@@ -480,8 +484,9 @@ auto InstanceState::service_loop() noexcept -> kphp::coro::task<> {
       m_warmup_status = InstanceState::warmup_status::done;
     }
 
-    auto update{co_await kphp::confdata::update(confdata_proxy_actor, m_pagination,
-                                                [this](std::span<const tl::confdata::KeyValuePair> events) noexcept { return perform_update(events); })};
+    auto update{co_await kphp::confdata::update(
+        confdata_proxy_actor, m_pagination, [this](std::span<const tl::confdata::KeyValuePair> events) noexcept { return perform_update(events); },
+        m_component_state.m_instance_oom_handling_size)};
     // update returns only on error; m_pagination was advanced in place up to the last applied batch
     kphp::log::assertion(!update.has_value());
     kphp::log::assertion(std::to_underlying(update.error()) < m_update_failure_counts.size());

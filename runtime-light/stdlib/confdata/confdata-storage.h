@@ -221,12 +221,12 @@ class storage::sync_size_hints final : private vk::not_copyable {
 
   using hint_map = memory_resource::stl::map<hint_string, size_t, resource_type, transparent_comparator>;
 
-  RuntimeAllocator& runtime_allocator;
+  RuntimeAllocator& m_runtime_allocator;
   hint_map m_hints;
   size_t m_reserved_memory_size;
   bool m_finished{};
 
-  auto add_section(std::string_view section) noexcept -> bool;
+  [[nodiscard]] auto add_section(std::string_view section) noexcept -> bool;
   auto section_size(std::string_view section) const noexcept -> size_t;
 
   friend class storage;
@@ -245,7 +245,7 @@ public:
    * Returns false if a hint doesn't fit into the memory left, in which case the key is not accounted
    * and the hints must be discarded.
    */
-  auto add(std::string_view key) noexcept -> bool;
+  [[nodiscard]] auto add(std::string_view key) noexcept -> bool;
   /** Completes the pass and prepares hints for lookups by a sync editor. */
   auto finish() noexcept -> void;
 };

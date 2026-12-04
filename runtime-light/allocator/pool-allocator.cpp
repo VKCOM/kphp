@@ -21,7 +21,7 @@ pool_allocator::pool_allocator(size_t script_mem_size, size_t min_extra_mem_size
   memory_resource.init(buffer, script_mem_size, oom_handling_mem_size);
 }
 
-pool_allocator::pool_allocator(fixed_size_tag /*unused*/, size_t script_mem_size, size_t oom_handling_mem_size) noexcept
+pool_allocator::pool_allocator(size_t script_mem_size, size_t oom_handling_mem_size) noexcept
     : m_memory_mode{memory_mode::owned_fixed} {
   void* buffer{kphp::memory::platform::alloc(script_mem_size)};
   kphp::log::assertion(buffer != nullptr);

@@ -18,8 +18,8 @@ struct instance_state final : private vk::not_copyable {
   instance_state(size_t coroutine_mem_size, size_t min_extra_coroutine_mem_size, size_t oom_handling_coroutine_mem_size) noexcept
       : coroutine_allocator{coroutine_mem_size, min_extra_coroutine_mem_size, oom_handling_coroutine_mem_size} {}
 
-  instance_state(kphp::memory::fixed_size_tag tag, size_t coroutine_mem_size, size_t oom_handling_coroutine_mem_size) noexcept
-      : coroutine_allocator{tag, coroutine_mem_size, oom_handling_coroutine_mem_size} {}
+  instance_state(size_t coroutine_mem_size, size_t oom_handling_coroutine_mem_size) noexcept
+      : coroutine_allocator{coroutine_mem_size, oom_handling_coroutine_mem_size} {}
 
   static instance_state& get() noexcept;
 

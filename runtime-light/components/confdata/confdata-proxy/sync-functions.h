@@ -22,7 +22,6 @@
 #include "runtime-common/core/allocator/script-allocator.h"
 #include "runtime-common/core/std/containers.h"
 #include "runtime-light/components/confdata/confdata-proxy/tl.h"
-#include "runtime-light/components/confdata/state/component-state.h"
 #include "runtime-light/coroutine/io-scheduler.h"
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/k2-platform/k2-api.h"
@@ -56,28 +55,14 @@ namespace details {
 // every pair is the smallest possible one: a longer key or value enlarges the encoded pair but not the decoded one.
 inline constexpr size_t MIN_ENCODED_PAIR_SIZE{tl::confdata::KeyValuePair{}.footprint()};
 inline constexpr size_t MAX_DECODED_BYTES_PER_ENCODED_BYTE{(sizeof(tl::confdata::KeyValuePair) + MIN_ENCODED_PAIR_SIZE - 1) / MIN_ENCODED_PAIR_SIZE};
+inline constexpr size_t MEMORY_BYTES_PER_RESPONSE_BYTE{1 + MAX_DECODED_BYTES_PER_ENCODED_BYTE};
 
-inline auto has_memory_for_subscribe_response_process(size_t response_size) noexcept -> bool {
-  static constexpr size_t MEMORY_BYTES_PER_RESPONSE_BYTE{1 + MAX_DECODED_BYTES_PER_ENCODED_BYTE};
-
-  // While a response is being received, two allocations are alive at once: the encoded response itself (`response_size` bytes)
-  // and the decoded events (at most `MAX_DECODED_BYTES_PER_ENCODED_BYTE * response_size` bytes).
-  if (response_size > std::numeric_limits<size_t>::max() / MEMORY_BYTES_PER_RESPONSE_BYTE) [[unlikely]] {
+inline auto has_memory_for(size_t bytes, size_t multiplier, size_t reserved_instance_mem) noexcept -> bool {
+  if (bytes > std::numeric_limits<size_t>::max() / multiplier) [[unlikely]] {
     return false;
   }
 
-  return RuntimeAllocator::get().get_memory_resource().is_enough_memory_with_reserve_for(response_size * MEMORY_BYTES_PER_RESPONSE_BYTE,
-                                                                                         ComponentState::get().m_instance_oom_handling_size);
-}
-
-inline auto has_memory_for_page_replay(size_t page_size) noexcept -> bool {
-  // While a retained page is being replayed, its encoded bytes are already allocated, so only the decoded events are missing.
-  if (page_size > std::numeric_limits<size_t>::max() / MAX_DECODED_BYTES_PER_ENCODED_BYTE) [[unlikely]] {
-    return false;
-  }
-
-  return RuntimeAllocator::get().get_memory_resource().is_enough_memory_with_reserve_for(page_size * MAX_DECODED_BYTES_PER_ENCODED_BYTE,
-                                                                                         ComponentState::get().m_instance_oom_handling_size);
+  return RuntimeAllocator::get().get_memory_resource().is_enough_memory_with_reserve_for(bytes * multiplier, reserved_instance_mem);
 }
 
 } // namespace details
@@ -88,7 +73,7 @@ inline auto has_memory_for_page_replay(size_t page_size) noexcept -> bool {
 // The batch is a view into the response buffer and is only valid for the duration of the call; empty batches are not delivered.
 // An empty event value means that the key has been deleted.
 template<std::predicate<std::span<const tl::confdata::KeyValuePair>> event_handler_type>
-auto subscribe(std::string_view confdata_proxy_actor, kphp::confdata::pagination& to, const event_handler_type& event_handler,
+auto subscribe(std::string_view confdata_proxy_actor, kphp::confdata::pagination& to, const event_handler_type& event_handler, size_t reserved_instance_mem,
                std::optional<std::reference_wrapper<encoded_snapshot_page>> retained_response = {}) noexcept
     -> kphp::coro::task<std::expected<void, kphp::confdata::subscribe_error>> {
   // subscribe is a longpoll method, so the timeout must cover the time confdata-proxy may hold the request open
@@ -104,7 +89,6 @@ auto subscribe(std::string_view confdata_proxy_actor, kphp::confdata::pagination
                                                                              .offset = {.value = to.m_offset},
                                                                              .has_synced = {.value = to.m_has_synced},
                                                                              .prefixes = {.value = {{/* a single empty prefix subscribes to all keys */}}},
-
                                                                          }}};
   tl::storer tls{request.footprint()};
   request.store(tls);
@@ -118,17 +102,20 @@ auto subscribe(std::string_view confdata_proxy_actor, kphp::confdata::pagination
 
   encoded_snapshot_page response_buffer{};
   std::optional<size_t> rejected_response_size{};
-  auto expected_response{co_await kphp::rpc::query::response(std::move(*expected_query),
-                                                             [&response_buffer, &rejected_response_size](size_t size) noexcept -> std::span<std::byte> {
-                                                               if (!details::has_memory_for_subscribe_response_process(size)) [[unlikely]] {
-                                                                 // An empty buffer makes `response` fail with TL_ERROR_RESULT_TOO_LARGE before anything is copied from the platform
-                                                                 rejected_response_size = size;
-                                                                 return {};
-                                                               }
+  auto expected_response{co_await kphp::rpc::query::response(
+      std::move(*expected_query), [&response_buffer, &rejected_response_size, reserved_instance_mem](size_t size) noexcept -> std::span<std::byte> {
+        if (!details::has_memory_for(size, details::MEMORY_BYTES_PER_RESPONSE_BYTE, reserved_instance_mem)) [[unlikely]] {
+          // An empty buffer makes `response` fail with TL_ERROR_RESULT_TOO_LARGE
+          // before anything is copied from the platform
+          rejected_response_size = size;
+          return {};
+        }
 
-                                                               response_buffer.resize(size);
-                                                               return response_buffer;
-                                                             })};
+        response_buffer.resize(size);
+
+        return response_buffer;
+      })};
+
   if (rejected_response_size) [[unlikely]] {
     kphp::log::warning("subscribe response doesn't fit into the instance memory and was rejected: size -> {}", *rejected_response_size);
     co_return std::unexpected{kphp::confdata::subscribe_error::not_enough_memory};
@@ -175,12 +162,13 @@ auto subscribe(std::string_view confdata_proxy_actor, kphp::confdata::pagination
 // The handler can collect metadata from the initial parse; replay()
 // reparses the same bytes later without another network synchronization.
 template<std::predicate<std::span<const tl::confdata::KeyValuePair>> event_handler_type>
-auto sync(std::string_view confdata_proxy_actor,
-          event_handler_type event_handler) noexcept -> kphp::coro::task<std::expected<snapshot, kphp::confdata::subscribe_error>> {
+auto sync(std::string_view confdata_proxy_actor, event_handler_type event_handler,
+          size_t reserved_instance_mem) noexcept -> kphp::coro::task<std::expected<snapshot, kphp::confdata::subscribe_error>> {
   snapshot snapshot{};
   for (; !snapshot.m_pagination.m_has_synced;) {
     snapshot.m_pages.emplace_back();
-    if (auto expected{co_await subscribe(confdata_proxy_actor, snapshot.m_pagination, event_handler, snapshot.m_pages.back())}; !expected) [[unlikely]] {
+    if (auto expected{co_await subscribe(confdata_proxy_actor, snapshot.m_pagination, event_handler, reserved_instance_mem, snapshot.m_pages.back())};
+        !expected) [[unlikely]] {
       co_return std::unexpected{expected.error()};
     }
   }
@@ -190,9 +178,10 @@ auto sync(std::string_view confdata_proxy_actor,
 // Takes ownership of previously fetched snapshot pages and releases each page after
 // its parsed event descriptors have been consumed. On failure, remaining pages are released too.
 template<std::predicate<std::span<const tl::confdata::KeyValuePair>> event_handler_type>
-auto replay(encoded_snapshot_pages pages, const event_handler_type& event_handler) noexcept -> std::expected<void, kphp::confdata::subscribe_error> {
+auto replay(encoded_snapshot_pages pages, const event_handler_type& event_handler,
+            size_t reserved_instance_mem) noexcept -> std::expected<void, kphp::confdata::subscribe_error> {
   for (auto& encoded_page : pages) {
-    if (!details::has_memory_for_page_replay(encoded_page.size())) [[unlikely]] {
+    if (!details::has_memory_for(encoded_page.size(), details::MAX_DECODED_BYTES_PER_ENCODED_BYTE, reserved_instance_mem)) [[unlikely]] {
       kphp::log::warning("snapshot page doesn't fit into the instance memory and can't be replayed: size -> {}", encoded_page.size());
       return std::unexpected{kphp::confdata::subscribe_error::not_enough_memory};
     }
@@ -228,8 +217,8 @@ auto replay(encoded_snapshot_pages pages, const event_handler_type& event_handle
 // `event_handler` is invoked once per round-trip with a batch of events; the batch is only valid
 // for the duration of the call and must be copied if it needs to be retained.
 template<std::predicate<std::span<const tl::confdata::KeyValuePair>> event_handler_type>
-auto update(std::string_view confdata_proxy_actor, kphp::confdata::pagination& from,
-            event_handler_type event_handler) noexcept -> kphp::coro::task<std::expected<void, kphp::confdata::subscribe_error>> {
+auto update(std::string_view confdata_proxy_actor, kphp::confdata::pagination& from, event_handler_type event_handler,
+            size_t reserved_instance_mem) noexcept -> kphp::coro::task<std::expected<void, kphp::confdata::subscribe_error>> {
   // limits the update rate to at most one batch per interval
   static constexpr auto UPDATE_INTERVAL{std::chrono::seconds{1}};
 
@@ -238,7 +227,7 @@ auto update(std::string_view confdata_proxy_actor, kphp::confdata::pagination& f
   }
 
   for (;;) {
-    if (auto expected{co_await subscribe(confdata_proxy_actor, from, event_handler)}; !expected) [[unlikely]] {
+    if (auto expected{co_await subscribe(confdata_proxy_actor, from, event_handler, reserved_instance_mem)}; !expected) [[unlikely]] {
       co_return std::unexpected{expected.error()};
     }
     co_await kphp::coro::io_scheduler::get().schedule(UPDATE_INTERVAL);
