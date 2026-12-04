@@ -75,6 +75,10 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     }
   }
 
+  if (state.no_reply) {
+    state.stream.reset();
+  }
+
   PhpScriptMutableGlobals::current().get_superglobals().v$_SERVER.set_value(string{JOB_ID.data(), JOB_ID.size()}, 0);
 
   const auto timeout{

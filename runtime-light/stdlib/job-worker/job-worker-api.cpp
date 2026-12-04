@@ -107,6 +107,56 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
   return std::move(*alloc_result);
 }
 
+int64_t start_no_reply_task(kphp::component::stream stream, k2::shared_memory_owner request_memory) noexcept {
+  auto cleanup{[](kphp::component::stream stream, k2::shared_memory_owner request_memory) noexcept -> kphp::coro::task<> {
+    co_await stream.read_all([](std::span<const std::byte>) noexcept {});
+    request_memory.reset();
+  }(std::move(stream), std::move(request_memory))};
+  kphp::log::assertion(kphp::coro::io_scheduler::get().spawn(std::move(cleanup)));
+  return 0;
+}
+
+int64_t start_waiter_task(kphp::component::stream stream, k2::shared_memory_owner request_memory) noexcept {
+  auto waiter{[](kphp::component::stream _stream, k2::shared_memory_owner request_owner) noexcept -> kphp::coro::task<class_instance<C$KphpJobWorkerResponse>> {
+    // destroy the stream at co_return, not when the coroutine frame is destroyed
+    auto stream{std::move(_stream)};
+
+    std::array<std::byte, tl::K2InvokeJobWorkerResponse{}.footprint()> response_buffer{};
+    auto read_result{co_await stream.read(std::span<std::byte>{response_buffer})};
+    request_owner.reset();
+    if (!read_result.has_value() || read_result.value() != response_buffer.size()) {
+      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "job worker didn't reply");
+    }
+
+    tl::fetcher response_fetcher{std::span<const std::byte>{response_buffer}};
+    tl::K2InvokeJobWorkerResponse tl_response{};
+    if (!tl_response.fetch(response_fetcher) || tl_response.response_key_suffix.value == 0) {
+      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
+    }
+
+    auto expected_result{k2::shared_memory_get(kphp::jw::make_shared_memory_key(tl_response.response_key_suffix.value))};
+    if (!expected_result.has_value()) {
+      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
+    }
+    std::span<const std::byte> response_memory{*expected_result};
+
+    auto response_memory_releaser{
+        vk::final_action{[mem = response_memory.data()]() noexcept { kphp::log::assertion(k2::shared_memory_release(mem).has_value()); }}};
+    if (response_memory.size() < sizeof(class_instance<C$KphpJobWorkerResponse>)) {
+      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
+    }
+    auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(const_cast<std::byte*>(response_memory.data()))};
+    auto response{*response_wrapper};
+    kphp::visitors::instance_deep_copy_visitor copy_visitor{};
+    if (!copy_visitor.process_instance(response)) [[unlikely]] {
+      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "failed to deep-copy job worker response");
+    }
+    co_return response;
+  }(std::move(stream), std::move(request_memory))};
+
+  return kphp::forks::start<class_instance<C$KphpJobWorkerResponse>>(std::move(waiter));
+}
+
 Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, double timeout_s, bool no_reply, bool shared_memory_piece_is_external) noexcept {
   if (!job_workers_api_allowed()) {
     return false;
@@ -145,44 +195,9 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, d
 
   // === *** ============================
   if (no_reply) {
-    return int64_t{0};
+    return start_no_reply_task(std::move(stream), std::move(request_memory));
   }
-
-  auto waiter{[](kphp::component::stream connection, k2::shared_memory_owner memory) noexcept -> kphp::coro::task<class_instance<C$KphpJobWorkerResponse>> {
-    // destroy the owners at co_return, not when the coroutine frame is destroyed
-    auto request_owner{std::move(memory)};
-    auto stream{std::move(connection)};
-    std::array<std::byte, tl::K2InvokeJobWorkerResponse{}.footprint()> response_buffer{};
-    auto read_result{co_await stream.read(std::span<std::byte>{response_buffer})};
-    if (!read_result.has_value() || read_result.value() != response_buffer.size()) {
-      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "job worker didn't reply");
-    }
-
-    tl::fetcher response_fetcher{std::span<const std::byte>{response_buffer}};
-    tl::K2InvokeJobWorkerResponse tl_response{};
-    if (!tl_response.fetch(response_fetcher) || tl_response.response_key_suffix.value == 0) {
-      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
-    }
-
-    auto expected_result{k2::shared_memory_get(kphp::jw::make_shared_memory_key(tl_response.response_key_suffix.value))};
-    if (!expected_result.has_value()) {
-      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
-    }
-    auto response_memory_releaser{
-        vk::final_action{[mem = expected_result->data()]() noexcept { kphp::log::assertion(k2::shared_memory_release(mem).has_value()); }}};
-    if (expected_result->size() < sizeof(class_instance<C$KphpJobWorkerResponse>)) {
-      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
-    }
-    auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(const_cast<std::byte*>(expected_result.value().data()))};
-    auto response{*response_wrapper};
-    kphp::visitors::instance_deep_copy_visitor copy_visitor{};
-    if (!copy_visitor.process_instance(response)) [[unlikely]] {
-      co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "failed to deep-copy job worker response");
-    }
-    co_return response;
-  }(std::move(stream), std::move(request_memory))};
-
-  return kphp::forks::start<class_instance<C$KphpJobWorkerResponse>>(std::move(waiter));
+  return start_waiter_task(std::move(stream), std::move(request_memory));
 }
 
 Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorkerRequest>& request, double timeout_s, bool no_reply) noexcept {
@@ -302,8 +317,8 @@ array<Optional<int64_t>> f$kphp_job_worker_start_multi(const array<class_instanc
 // === Server =====================================================================================
 
 kphp::coro::task<> kphp::jw::send_error_response(JobWorkerError error_code, const char* message) noexcept {
-  auto& state{JobWorkerServerInstanceState::get()};
-  if (state.no_reply || !state.stream.has_value()) {
+  auto& jw_server_state{JobWorkerServerInstanceState::get()};
+  if (jw_server_state.no_reply || !jw_server_state.stream.has_value()) {
     co_return;
   }
 
@@ -327,7 +342,9 @@ class_instance<C$KphpJobWorkerRequest> f$kphp_job_worker_fetch_request() noexcep
 
 std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const class_instance<C$KphpJobWorkerResponse>& response) noexcept {
   auto& jw_server_state{JobWorkerServerInstanceState::get()};
-  kphp::log::assertion(jw_server_state.stream.has_value());
+  if (jw_server_state.no_reply || !jw_server_state.stream.has_value()) [[unlikely]] {
+    return std::unexpected{JobWorkerError::store_response_cant_send_error};
+  }
 
   // === shared memory ============================
   auto expected_response_shared_memory{deep_copy_and_publish_instance(response, false)};
@@ -365,10 +382,6 @@ int64_t f$kphp_job_worker_store_response(const class_instance<C$KphpJobWorkerRes
   auto& jw_server_state{JobWorkerServerInstanceState::get()};
   if (!f$is_kphp_job_workers_enabled() || jw_server_state.request == nullptr || response.is_null()) {
     return std::to_underlying(JobWorkerError::store_response_incorrect_call_error);
-  }
-
-  if (jw_server_state.no_reply || !jw_server_state.stream.has_value()) {
-    return std::to_underlying(JobWorkerError::store_response_cant_send_error);
   }
 
   auto cleanup{kphp::jw::send_response(response)};
