@@ -56,6 +56,21 @@ if(NOT APPLE)
 endif()
 target_link_options(kphp-confdata-pic PUBLIC ${KPHP_CONFDATA_LINK_FLAGS})
 
+# Refresh GIT_COMMIT when HEAD moves. The glob also detects the loose ref
+# that Git creates on the first commit to a packed branch.
+execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --symbolic-full-name HEAD
+                WORKING_DIRECTORY "${BASE_DIR}"
+                OUTPUT_VARIABLE KPHP_CONFDATA_HEAD_REF OUTPUT_STRIP_TRAILING_WHITESPACE)
+execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --git-path HEAD --git-path "${KPHP_CONFDATA_HEAD_REF}"
+                        --git-path packed-refs --git-path reftable/tables.list
+                WORKING_DIRECTORY "${BASE_DIR}"
+                OUTPUT_VARIABLE KPHP_CONFDATA_REF_PATHS OUTPUT_STRIP_TRAILING_WHITESPACE)
+string(REPLACE "\n" ";" KPHP_CONFDATA_REF_PATHS "${KPHP_CONFDATA_REF_PATHS}")
+file(GLOB KPHP_CONFDATA_REF_FILES CONFIGURE_DEPENDS ${KPHP_CONFDATA_REF_PATHS})
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${KPHP_CONFDATA_REF_FILES})
+
 string(TIMESTAMP KPHP_CONFDATA_BUILD_TIMESTAMP "%s" UTC)
-target_compile_definitions(kphp-confdata-pic PRIVATE KPHP_CONFDATA_BUILD_TIMESTAMP=${KPHP_CONFDATA_BUILD_TIMESTAMP}ULL
-                                                   KPHP_CONFDATA_COMPILER_VERSION="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}")
+set_property(SOURCE ${RUNTIME_LIGHT_DIR}/components/confdata/confdata-component.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             KPHP_CONFDATA_BUILD_TIMESTAMP=${KPHP_CONFDATA_BUILD_TIMESTAMP}ULL
+             KPHP_CONFDATA_COMPILER_VERSION="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+             KPHP_CONFDATA_COMMIT="${GIT_COMMIT}")
