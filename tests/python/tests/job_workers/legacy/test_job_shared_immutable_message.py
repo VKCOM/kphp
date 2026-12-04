@@ -1,9 +1,9 @@
 import pytest
-from python.lib.testcase import WebServerAutoTestCase
+from .. import JobWorkersTestCase
 
 
 @pytest.mark.k2_skip_suite
-class TestJobSharedImmutableMessage(WebServerAutoTestCase):
+class TestJobSharedImmutableMessage(JobWorkersTestCase):
     JOB_PHP_ASSERT_ERROR = -105
 
     @classmethod

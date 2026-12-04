@@ -1,11 +1,11 @@
 import os
 import pytest
 
-from python.lib.testcase import WebServerAutoTestCase
+from .. import JobWorkersTestCase
 
 
 @pytest.mark.k2_skip_suite
-class TestJobErrors(WebServerAutoTestCase):
+class TestJobErrors(JobWorkersTestCase):
     JOB_MEMORY_LIMIT_ERROR = -101
     JOB_TIMEOUT_ERROR = -102
     JOB_EXCEPTION_ERROR = -103

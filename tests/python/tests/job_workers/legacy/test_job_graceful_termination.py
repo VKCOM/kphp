@@ -1,10 +1,10 @@
 import signal
 import pytest
-from python.lib.testcase import WebServerAutoTestCase
+from .. import JobWorkersTestCase
 
 
 @pytest.mark.k2_skip_suite
-class TestJobGracefulTermination(WebServerAutoTestCase):
+class TestJobGracefulTermination(JobWorkersTestCase):
     @classmethod
     def extra_class_setup(cls):
         cls.web_server.update_options({

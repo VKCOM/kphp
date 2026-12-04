@@ -4,11 +4,11 @@ import pytest
 from multiprocessing.dummy import Pool as ThreadPool
 
 from python.lib.kphp_server import KphpServer
-from python.lib.testcase import WebServerAutoTestCase
+from .. import JobWorkersTestCase
 
 
 @pytest.mark.k2_skip_suite
-class TestComplexScenarioJob(WebServerAutoTestCase):
+class TestComplexScenarioJob(JobWorkersTestCase):
     @classmethod
     def extra_class_setup(cls):
         cls.web_server.update_options({

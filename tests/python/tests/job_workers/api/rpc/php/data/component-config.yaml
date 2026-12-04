@@ -1,0 +1,15 @@
+entry: script
+components:
+  script:
+    image: KPHP
+    scope: Request
+    args: {}
+    links:
+      rpc: rpc
+  rpc:
+    image: internal/rpc_actor
+    scope: Request
+    args:
+      actor_id: 0
+      pool: rpc
+    links: {}

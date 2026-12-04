@@ -2,11 +2,11 @@ import typing
 import pytest
 
 from python.lib.kphp_server import KphpServer
-from python.lib.testcase import WebServerAutoTestCase
+from .. import JobWorkersTestCase
 
 
 @pytest.mark.k2_skip_suite
-class TestJobInsideJob(WebServerAutoTestCase):
+class TestJobInsideJob(JobWorkersTestCase):
     WORKERS_NUM = 12
     JOB_WORKERS_RATIO = 0.5
     JOB_WORKERS_NUM = WORKERS_NUM * JOB_WORKERS_RATIO

@@ -2,11 +2,11 @@ import typing
 import pytest
 
 from python.lib.kphp_server import KphpServer
-from python.lib.testcase import WebServerAutoTestCase
+from .. import JobWorkersTestCase
 
 
 @pytest.mark.k2_skip_suite
-class TestJobWithRpcRequests(WebServerAutoTestCase):
+class TestJobWithRpcRequests(JobWorkersTestCase):
     @classmethod
     def extra_class_setup(cls):
         cls.web_server.update_options({
