@@ -77,8 +77,11 @@ public:
 
   bool is_enough_memory_with_reserve_for(size_t size, size_t reserved_size) const noexcept {
     const auto& stats{get_memory_stats()};
-    const size_t threshold{stats.memory_limit - reserved_size};
-    return stats.memory_used < threshold && size <= threshold - stats.memory_used && is_enough_memory_for(size);
+    if (reserved_size >= stats.memory_limit || stats.memory_used >= stats.memory_limit - reserved_size) {
+      return false;
+    }
+
+    return size <= (stats.memory_limit - stats.memory_used - reserved_size) && is_enough_memory_for(size);
   }
 
   extra_memory_pool* get_extra_memory_head() noexcept {

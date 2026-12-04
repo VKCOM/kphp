@@ -48,7 +48,7 @@ private:
 
 public:
   // The instance memory is fixed: the component never requests extra memory from the platform.
-  AllocatorState m_allocator_state{kphp::memory::fixed_size_tag{}, m_component_state.m_initial_instance_memory_size, 0};
+  AllocatorState m_allocator_state{m_component_state.m_initial_instance_memory_size, 0};
   warmup_status m_warmup_status{warmup_status::pending};
   kphp::confdata::pagination m_pagination{};
 
@@ -67,7 +67,8 @@ private:
   std::optional<int64_t> m_update_failure_old_offset; // We only report the last old offset
 
 public:
-  kphp::coro::instance_state m_coroutine_instance_state{kphp::memory::fixed_size_tag{}, INSTANCE_COROUTINE_ALLOCATOR_SIZE, 0};
+  // The coroutine memory is fixed: the component never requests extra memory from the platform.
+  kphp::coro::instance_state m_coroutine_instance_state{INSTANCE_COROUTINE_ALLOCATOR_SIZE, 0};
   kphp::coro::io_scheduler m_io_scheduler{m_coroutine_instance_state};
 
   StringInstanceState m_string_state;
