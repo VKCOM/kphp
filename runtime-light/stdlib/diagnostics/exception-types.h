@@ -60,9 +60,13 @@ struct C$Throwable : public refcountable_polymorphic_php_classes_virt<> {
 
   virtual void accept(InstanceReferencesCountingVisitor& /*unused*/) noexcept {}
 
-  virtual void accept(kphp::visitors::instance_deep_copy_visitor& /*unused*/) noexcept {}
+  virtual void accept(kphp::visitors::instance_deep_copy_visitor& visitor) noexcept {
+    generic_accept(visitor);
+  }
 
-  virtual void accept(kphp::visitors::instance_deep_estimate_size_visitor& /*unused*/) noexcept {}
+  virtual void accept(kphp::visitors::instance_deep_estimate_size_visitor& visitor) noexcept {
+    generic_accept(visitor);
+  }
 
   virtual void accept(ToArrayVisitor& visitor) noexcept {
     generic_accept<decltype(visitor), false>(visitor); // don't process raw_trace because `mixed` can't store `void *` (to_array_debug returns array<mixed>)

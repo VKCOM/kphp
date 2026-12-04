@@ -12,13 +12,13 @@
 #include "common/algorithms/hashes.h"
 #include "runtime-common/core/class-instance/refcountable-php-classes.h"
 #include "runtime-common/core/runtime-core.h"
+#include "runtime-common/stdlib/visitors/array-visitors.h"
 #include "runtime-light/stdlib/visitors/instance-deep-copy-visitor.h"
 #include "runtime-light/stdlib/visitors/instance-deep-estimate-size-visitor.h"
 
 inline constexpr int64_t JOB_WORKER_VALID_JOB_ID_RANGE_START = 0;
 inline constexpr int64_t JOB_WORKER_INVALID_JOB_ID = -1;
 
-class ToArrayVisitor;
 class CommonMemoryEstimateVisitor;
 
 namespace job_worker_impl_ {
@@ -82,6 +82,11 @@ struct C$KphpJobWorkerResponseError : public refcountable_polymorphic_php_classe
   template<class Visitor>
   void generic_accept(Visitor&& visitor) noexcept {
     visitor("error", error);
+    visitor("error_code", error_code);
+  }
+
+  void accept(ToArrayVisitor& visitor) noexcept override {
+    generic_accept(visitor);
   }
 
   void accept(kphp::visitors::instance_deep_copy_visitor& visitor) noexcept override {
