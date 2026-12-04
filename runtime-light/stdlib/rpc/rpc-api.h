@@ -412,11 +412,12 @@ kphp::coro::task<array<class_instance<C$VK$TL$RpcResponse>>> f$rpc_fetch_typed_r
         co_return std::pair{std::move(key), std::move(value)};
       }};
 
+  const error_factory_type error_factory{};
   kphp::coro::await_set<std::pair<mixed, class_instance<C$VK$TL$RpcResponse>>> await_set{};
   array<class_instance<C$VK$TL$RpcResponse>> res{query_ids.size()};
   for (const auto& it : std::as_const(query_ids)) {
     res.set_value(it.get_key(), class_instance<C$VK$TL$RpcResponse>{});
-    await_set.push(query_result_with_key(it.get_key(), kphp::rpc::detail::typed_rpc_tl_query_result_one_impl(it.get_value(), error_factory_type{})));
+    await_set.push(query_result_with_key(it.get_key(), kphp::rpc::detail::typed_rpc_tl_query_result_one_impl(it.get_value(), error_factory)));
   }
 
   while (!await_set.empty()) {
