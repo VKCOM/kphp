@@ -393,6 +393,7 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
         return true;
       },
       m_component_state.m_instance_oom_handling_size)};
+
   if (!snapshot) [[unlikely]] {
     auto error{snapshot.error()};
     if (!size_hints_fit) [[unlikely]] {

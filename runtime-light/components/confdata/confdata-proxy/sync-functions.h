@@ -57,7 +57,7 @@ inline constexpr size_t MIN_ENCODED_PAIR_SIZE{tl::confdata::KeyValuePair{}.footp
 inline constexpr size_t MAX_DECODED_BYTES_PER_ENCODED_BYTE{(sizeof(tl::confdata::KeyValuePair) + MIN_ENCODED_PAIR_SIZE - 1) / MIN_ENCODED_PAIR_SIZE};
 inline constexpr size_t MEMORY_BYTES_PER_RESPONSE_BYTE{1 + MAX_DECODED_BYTES_PER_ENCODED_BYTE};
 
-inline auto has_memory_for(size_t bytes, size_t multiplier, size_t reserved_instance_mem) noexcept -> bool {
+inline auto check_has_enough_memory(size_t bytes, size_t multiplier, size_t reserved_instance_mem) noexcept -> bool {
   if (bytes > std::numeric_limits<size_t>::max() / multiplier) [[unlikely]] {
     return false;
   }
@@ -104,7 +104,7 @@ auto subscribe(std::string_view confdata_proxy_actor, kphp::confdata::pagination
   std::optional<size_t> rejected_response_size{};
   auto expected_response{co_await kphp::rpc::query::response(
       std::move(*expected_query), [&response_buffer, &rejected_response_size, reserved_instance_mem](size_t size) noexcept -> std::span<std::byte> {
-        if (!details::has_memory_for(size, details::MEMORY_BYTES_PER_RESPONSE_BYTE, reserved_instance_mem)) [[unlikely]] {
+        if (!details::check_has_enough_memory(size, details::MEMORY_BYTES_PER_RESPONSE_BYTE, reserved_instance_mem)) [[unlikely]] {
           // An empty buffer makes `response` fail with TL_ERROR_RESULT_TOO_LARGE
           // before anything is copied from the platform
           rejected_response_size = size;
@@ -181,7 +181,7 @@ template<std::predicate<std::span<const tl::confdata::KeyValuePair>> event_handl
 auto replay(encoded_snapshot_pages pages, const event_handler_type& event_handler,
             size_t reserved_instance_mem) noexcept -> std::expected<void, kphp::confdata::subscribe_error> {
   for (auto& encoded_page : pages) {
-    if (!details::has_memory_for(encoded_page.size(), details::MAX_DECODED_BYTES_PER_ENCODED_BYTE, reserved_instance_mem)) [[unlikely]] {
+    if (!details::check_has_enough_memory(encoded_page.size(), details::MAX_DECODED_BYTES_PER_ENCODED_BYTE, reserved_instance_mem)) [[unlikely]] {
       kphp::log::warning("snapshot page doesn't fit into the instance memory and can't be replayed: size -> {}", encoded_page.size());
       return std::unexpected{kphp::confdata::subscribe_error::not_enough_memory};
     }
