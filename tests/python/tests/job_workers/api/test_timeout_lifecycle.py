@@ -5,7 +5,7 @@ class TestTimeoutLifecycle(JobWorkersApiTestCase):
     def assert_job_timed_out(self, label):
         expected_logs = [f"{label} started"]
         if self.should_use_k2():
-            expected_logs.append(r"set_exit_code\(exit_code=1\)")
+            expected_logs.extend(["job worker timeout", r"set_exit_code\(exit_code=1\)"])
         else:
             expected_logs.append("Critical error during script execution: timeout")
         self.web_server.assert_log(expected_logs, timeout=10)

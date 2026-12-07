@@ -81,13 +81,17 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
 
   kphp::visitors::instance_deep_estimate_size_visitor estimate_size_visitor{};
   if (!estimate_size_visitor.process_instance(instance_copy)) [[unlikely]] {
+    kphp::log::warning("failed to estimate job worker instance size: class -> {}", instance.get_class());
     return std::unexpected{InstancePublishError::invalid_instance};
   }
   const size_t estimated_size{estimate_size_visitor.get_estimated_size()};
   constexpr size_t instance_size{sizeof(instance_type)};
+  const size_t shared_memory_size{instance_size + estimated_size};
 
-  auto alloc_result{k2::shared_memory_owner::alloc(instance_size + estimated_size)};
+  auto alloc_result{k2::shared_memory_owner::alloc(shared_memory_size)};
   if (!alloc_result.has_value()) [[unlikely]] {
+    kphp::log::warning("failed to allocate job worker shared memory: class -> {}, size -> {}, error code -> {}", instance.get_class(), shared_memory_size,
+                       alloc_result.error());
     return std::unexpected{InstancePublishError::allocation_failed};
   }
   std::byte* const mem{alloc_result->get()};
@@ -95,13 +99,15 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
   kphp::memory::pool_allocator allocator{kphp::memory::pool_allocator::external_memory{}, std::next(mem, instance_size), estimated_size,
                                          /*oom_handling_mem_size=*/0};
   if (!kphp::visitors::copy_instance_into_pool(instance_copy, allocator, ExtraRefCnt::for_job_worker_communication)) [[unlikely]] {
+    kphp::log::warning("failed to deep-copy job worker instance into shared memory: class -> {}, estimated size -> {}", instance.get_class(), estimated_size);
     return std::unexpected{InstancePublishError::invalid_instance};
   }
   std::construct_at(reinterpret_cast<instance_type*>(mem), std::move(instance_copy));
 
   auto* wrapper{reinterpret_cast<instance_type*>(mem)}; // NOLINT(performance-no-int-to-ptr)
   const auto key{kphp::jw::make_shared_memory_key(reinterpret_cast<uint64_t>(wrapper->get()))};
-  if (!alloc_result->publish(key, 0, publish_as_mut, true).has_value()) {
+  if (auto publish_result{alloc_result->publish(key, 0, publish_as_mut, true)}; !publish_result.has_value()) [[unlikely]] {
+    kphp::log::warning("failed to publish job worker shared memory: class -> {}, error code -> {}", instance.get_class(), publish_result.error());
     return std::unexpected{InstancePublishError::publish_failed};
   }
 
@@ -171,7 +177,6 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, t
   // === stream ============================
   auto expected_stream{kphp::component::stream::open(JOB_WORKER_COMPONENT_NAME, k2::stream_kind::component)};
   if (!expected_stream.has_value()) [[unlikely]] {
-    //
     return false;
   }
   auto stream{std::move(*expected_stream)};
@@ -188,8 +193,14 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, t
                                .shared_memory_piece_is_external = {.value = shared_memory_piece_is_external}}
       .store(tls);
 
-  if (auto expected_result{stream.write_non_blocking(tls.view())}; !expected_result.has_value() || expected_result.value() != tls.view().size()) [[unlikely]] {
-    //
+  const auto write_result{stream.write_non_blocking(tls.view())};
+  if (!write_result.has_value()) [[unlikely]] {
+    kphp::log::warning("can't send job {}: failed to write request to stream, error code -> {}", request_wrapper.get_class(), write_result.error());
+    return false;
+  }
+  if (*write_result != tls.view().size()) [[unlikely]] {
+    kphp::log::warning("can't send job {}: incomplete request write, written size -> {}, expected size -> {}", request_wrapper.get_class(), *write_result,
+                       tls.view().size());
     return false;
   }
 
@@ -203,7 +214,11 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, t
 }
 
 Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorkerRequest>& request, timeout_type timeout, bool no_reply) noexcept {
-  if (!job_workers_api_allowed() || request.is_null()) {
+  if (!job_workers_api_allowed()) {
+    return false;
+  }
+  if (request.is_null()) {
+    kphp::log::warning("can't send job: the request shouldn't be null");
     return false;
   }
   timeout = normalize_job_timeout(timeout);
@@ -344,7 +359,12 @@ class_instance<C$KphpJobWorkerRequest> f$kphp_job_worker_fetch_request() noexcep
 
 std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const class_instance<C$KphpJobWorkerResponse>& response) noexcept {
   auto& jw_server_state{JobWorkerServerInstanceState::get()};
-  if (jw_server_state.no_reply || !jw_server_state.stream.has_value()) [[unlikely]] {
+  if (jw_server_state.no_reply) [[unlikely]] {
+    kphp::log::warning("can't store job response {}: job has no-reply flag", response.get_class());
+    return std::unexpected{JobWorkerError::store_response_cant_send_error};
+  }
+  if (!jw_server_state.stream.has_value()) [[unlikely]] {
+    kphp::log::warning("can't store job response {}: the reply has already been sent", response.get_class());
     return std::unexpected{JobWorkerError::store_response_cant_send_error};
   }
 
@@ -368,7 +388,14 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
   auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(expected_response_shared_memory->get())};
   tl::K2InvokeJobWorkerResponse{.response_key_suffix = {.value = reinterpret_cast<uint64_t>(response_wrapper->get())}}.store(tls);
 
-  if (auto expected_result{stream.write_non_blocking(tls.view())}; !expected_result.has_value() || expected_result.value() != tls.view().size()) [[unlikely]] {
+  const auto write_result{stream.write_non_blocking(tls.view())};
+  if (!write_result.has_value()) [[unlikely]] {
+    kphp::log::warning("can't store job response {}: failed to write response to stream, error code -> {}", response.get_class(), write_result.error());
+    return std::unexpected{JobWorkerError::store_response_cant_send_error};
+  }
+  if (*write_result != tls.view().size()) [[unlikely]] {
+    kphp::log::warning("can't store job response {}: incomplete response write, written size -> {}, expected size -> {}", response.get_class(), *write_result,
+                       tls.view().size());
     return std::unexpected{JobWorkerError::store_response_cant_send_error};
   }
 
@@ -382,7 +409,16 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
 
 int64_t f$kphp_job_worker_store_response(const class_instance<C$KphpJobWorkerResponse>& response) noexcept {
   auto& jw_server_state{JobWorkerServerInstanceState::get()};
-  if (!f$is_kphp_job_workers_enabled() || jw_server_state.request == nullptr || response.is_null()) {
+  if (response.is_null()) {
+    kphp::log::warning("can't store job response: the response shouldn't be null");
+    return std::to_underlying(JobWorkerError::store_response_incorrect_call_error);
+  }
+  if (!f$is_kphp_job_workers_enabled()) {
+    kphp::log::warning("can't store job response {}: job workers disabled", response.get_class());
+    return std::to_underlying(JobWorkerError::store_response_incorrect_call_error);
+  }
+  if (jw_server_state.request == nullptr) {
+    kphp::log::warning("can't store job response {}: this is not a job request", response.get_class());
     return std::to_underlying(JobWorkerError::store_response_incorrect_call_error);
   }
 
