@@ -129,7 +129,7 @@ int64_t start_waiter_task(kphp::component::stream stream, k2::shared_memory_owne
     auto stream{std::move(_stream)};
 
     std::array<std::byte, tl::K2InvokeJobWorkerResponse{}.footprint()> response_buffer{};
-    auto read_result{co_await stream.read(std::span<std::byte>{response_buffer})};
+    auto read_result{co_await kphp::forks::id_managed(stream.read(std::span<std::byte>{response_buffer}))};
     request_owner.reset();
     if (!read_result.has_value() || read_result.value() != response_buffer.size()) {
       co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "job worker didn't reply");
