@@ -51,8 +51,13 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
   }
 
   const auto shared_memory{k2::shared_memory_get(kphp::jw::make_shared_memory_key(invoke_request.request_key_suffix.value))};
-  if (!shared_memory.has_value() || shared_memory->size() < sizeof(class_instance<C$KphpJobWorkerRequest>)) [[unlikely]] {
-    kphp::log::error("failed to retrieve a job worker request from shared memory");
+  if (!shared_memory.has_value()) [[unlikely]] {
+    kphp::log::error("failed to retrieve a job worker request from shared memory: error code -> {}", shared_memory.error());
+    return;
+  }
+  if (shared_memory->size() < sizeof(class_instance<C$KphpJobWorkerRequest>)) [[unlikely]] {
+    kphp::log::error("job worker request shared memory is too small: size -> {}, expected at least -> {}", shared_memory->size(),
+                     sizeof(class_instance<C$KphpJobWorkerRequest>));
     return;
   }
   auto& state{JobWorkerServerInstanceState::get()};
@@ -69,8 +74,13 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     }
 
     const auto common_memory{k2::shared_memory_get(kphp::jw::make_shared_memory_key(reinterpret_cast<uint64_t>(common_piece.get())))};
-    if (!common_memory.has_value() || common_memory->size() < sizeof(class_instance<C$KphpJobWorkerSharedMemoryPiece>)) [[unlikely]] {
-      kphp::log::error("failed to retrieve common job worker shared memory");
+    if (!common_memory.has_value()) [[unlikely]] {
+      kphp::log::error("failed to retrieve common job worker shared memory: error code -> {}", common_memory.error());
+      return;
+    }
+    if (common_memory->size() < sizeof(class_instance<C$KphpJobWorkerSharedMemoryPiece>)) [[unlikely]] {
+      kphp::log::error("common job worker shared memory is too small: size -> {}, expected at least -> {}", common_memory->size(),
+                       sizeof(class_instance<C$KphpJobWorkerSharedMemoryPiece>));
       return;
     }
   }
@@ -91,6 +101,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
       co_return;
     }
 
+    kphp::log::warning("job worker timeout: class -> {}, timeout -> {}ms", state.request->get_class(), timeout.count());
     auto exit{vk::final_action{[]() { k2::exit(1); }}};
     co_await kphp::jw::send_error_response(JobWorkerError::timeout_error, "job worker timeout");
   }(timeout));

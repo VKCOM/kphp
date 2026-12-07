@@ -17,8 +17,8 @@ class TestErrors(JobWorkersApiTestCase):
         result = response.json()
         self.assertEqual(result["error_code"], -102)
         self.assertTrue(result["error"])
-        if not self.should_use_k2():
-            self.web_server.assert_log(["Critical error during script execution: timeout"], timeout=10)
+        expected_log = "job worker timeout" if self.should_use_k2() else "Critical error during script execution: timeout"
+        self.web_server.assert_log([expected_log], timeout=10)
 
     def test_job_exception(self):
         """verify that an unhandled exception is returned with the exception error code and message"""
