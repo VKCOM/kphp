@@ -15,6 +15,8 @@ namespace kphp::jw {
 
 void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std::byte, kphp::memory::script_allocator>&& request) noexcept;
 
+kphp::coro::task<> handle_exception(const char* message) noexcept;
+
 kphp::coro::task<> finalize_server() noexcept;
 
 } // namespace kphp::jw

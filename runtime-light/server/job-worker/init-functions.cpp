@@ -11,13 +11,16 @@
 
 #include "common/containers/final_action.h"
 #include "runtime-common/core/runtime-core.h"
+#include "runtime-light/components/kphp/state/instance-state.h"
 #include "runtime-light/core/globals/php-script-globals.h"
 #include "runtime-light/coroutine/when-any.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/server/job-worker/job-worker-server-state.h"
+#include "runtime-light/server/job-worker/metrics.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
 #include "runtime-light/stdlib/job-worker/job-worker-api.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
+#include "runtime-light/stdlib/time/time-functions.h"
 #include "runtime-light/tl/tl-core.h"
 #include "runtime-light/tl/tl-functions.h"
 
@@ -43,6 +46,9 @@ kphp::coro::task<job_timeout_marker> wait_for_job_timeout(std::chrono::milliseco
 void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std::byte, kphp::memory::script_allocator>&& request) noexcept {
   constexpr std::string_view JOB_ID{"JOB_ID"};
 
+  auto& state{JobWorkerServerInstanceState::get()};
+  state.start_time = kphp::time::now();
+
   tl::K2InvokeJobWorkerRequest invoke_request{};
   tl::fetcher tlf{request};
   if (!invoke_request.fetch(tlf)) [[unlikely]] {
@@ -60,7 +66,6 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
                      sizeof(class_instance<C$KphpJobWorkerRequest>));
     return;
   }
-  auto& state{JobWorkerServerInstanceState::get()};
   state.stream.emplace(std::move(request_stream));
   state.request = reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(const_cast<std::byte*>(shared_memory->data())); // NOLINT(performance-no-int-to-ptr)
   state.job_done.unset();
@@ -102,14 +107,29 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     }
 
     kphp::log::warning("job worker timeout: class -> {}, timeout -> {}ms", state.request->get_class(), timeout.count());
-    auto exit{vk::final_action{[]() { k2::exit(1); }}};
+    auto exit{vk::final_action{[]() noexcept {
+      kphp::jw::metrics::report_request_time();
+      kphp::jw::metrics::report_request_error("timeout");
+      k2::exit(1);
+    }}};
     co_await kphp::jw::send_error_response(JobWorkerError::timeout_error, "job worker timeout");
   }(timeout));
+}
+
+kphp::coro::task<> handle_exception(const char* message) noexcept {
+  if (InstanceState::get().instance_kind() != instance_kind::job_server) {
+    co_return;
+  }
+
+  co_await send_error_response(JobWorkerError::exception_error, message);
+  metrics::report_request_time();
+  metrics::report_request_error("exception");
 }
 
 kphp::coro::task<> finalize_server() noexcept {
   JobWorkerServerInstanceState::get().job_done.set();
   co_await send_error_response(JobWorkerError::nothing_replied_error, "nothing replied");
+  metrics::report_request_time();
 }
 
 } // namespace kphp::jw
