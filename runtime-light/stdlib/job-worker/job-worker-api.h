@@ -57,5 +57,5 @@ inline bool f$is_kphp_job_workers_enabled() noexcept {
 }
 
 inline int64_t f$get_job_workers_number() noexcept {
-  return 3; // FIXME
+  return 10; // FIXME
 }
