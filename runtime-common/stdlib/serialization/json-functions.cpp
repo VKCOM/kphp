@@ -311,9 +311,12 @@ bool JsonEncoder::encode(const mixed& v, string_buffer& sb) noexcept {
     return encode(v.as_string(), sb);
   case mixed::type::ARRAY:
     return encode(v.as_array(), sb);
-  default:
-    __builtin_unreachable();
+  case mixed::type::OBJECT:
+    php_warning("%s: Objects (%s) are not supported in JsonEncoder", json_path_.to_string().c_str(), v.get_type_or_class_name());
+    return false;
   }
+
+  __builtin_unreachable();
 }
 
 } // namespace impl_
