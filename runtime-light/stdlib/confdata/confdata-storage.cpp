@@ -175,33 +175,45 @@ storage::sample::sample(resource_type& resource) noexcept
     : m_values{map_type::allocator_type{resource}},
       m_retired_allocations{resource} {}
 
-auto storage::sync_size_hints::add_section(std::string_view section) noexcept -> void {
+storage::sync_size_hints::sync_size_hints(size_t reserved_memory_size) noexcept
+    : m_runtime_allocator{RuntimeAllocator::get()},
+      m_hints{hint_map::allocator_type{m_runtime_allocator.get_memory_resource()}},
+      m_reserved_memory_size{reserved_memory_size} {}
+
+auto storage::sync_size_hints::add_section(std::string_view section) noexcept -> bool {
   if (auto hint_it{m_hints.find(section)}; hint_it != m_hints.end()) {
     ++hint_it->second;
-    return;
+    return true;
   }
-  m_hints.emplace(hint_string{section.data(), section.size()}, 1);
+
+  constexpr auto node_bytes{hint_map::allocator_type::max_value_type_size()};
+  if (!m_runtime_allocator.get_memory_resource().is_enough_memory_with_reserve_for(node_bytes + section.size() + 1, m_reserved_memory_size)) [[unlikely]] {
+    return false;
+  }
+
+  m_hints.emplace(hint_string{section.data(), section.size(), hint_string::allocator_type{m_hints.get_allocator()}}, 1);
+
+  return true;
 }
 
-auto storage::sync_size_hints::add(std::string_view key) noexcept -> void {
+auto storage::sync_size_hints::add(std::string_view key) noexcept -> bool {
   kphp::log::assertion(!m_finished);
 
   const auto views{split_key(key)};
   if (!views) [[unlikely]] {
-    return;
+    return true;
   }
 
   switch (views->kind()) {
   case section_kind::simple_key:
   case section_kind::predefined_wildcard:
-    return;
+    return true;
   case section_kind::one_dot_wildcard:
     return add_section(views->section());
   case section_kind::two_dots_wildcard: {
     const auto one_dot_views{views->reinterpret_two_dots_as_one_dot()};
     kphp::log::assertion(one_dot_views.has_value());
-    add_section(one_dot_views->section());
-    return add_section(views->section());
+    return add_section(one_dot_views->section()) && add_section(views->section());
   }
   }
 }
