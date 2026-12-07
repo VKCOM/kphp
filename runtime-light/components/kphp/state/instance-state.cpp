@@ -30,7 +30,6 @@
 #include "runtime-light/stdlib/diagnostics/logs.h"
 #include "runtime-light/stdlib/fork/fork-functions.h"
 #include "runtime-light/stdlib/fork/fork-state.h"
-#include "runtime-light/stdlib/job-worker/job-worker-api.h"
 #include "runtime-light/stdlib/time/time-functions.h"
 #include "runtime-light/streams/read-ext.h"
 #include "runtime-light/streams/stream.h"
@@ -71,9 +70,7 @@ void InstanceState::init_script_execution() noexcept {
             [](kphp::coro::task<> script_task) noexcept -> kphp::coro::task<> {
               co_await script_task;
               if (auto exception{std::move(ForkInstanceState::get().current_info().get().thrown_exception)}; !exception.is_null()) [[unlikely]] {
-                if (InstanceState::get().instance_kind() == instance_kind::job_server) {
-                  co_await kphp::jw::send_error_response(JobWorkerError::exception_error, exception.get()->$message.c_str());
-                }
+                co_await kphp::jw::handle_exception(exception.get()->$message.c_str());
                 kphp::log::error("unhandled exception {}", std::move(exception));
               }
             },
