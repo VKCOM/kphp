@@ -41,12 +41,7 @@ public:
   }
 
   std::expected<void, int32_t> publish(std::string_view name, uint64_t ttl, bool as_mut, bool ignore_if_exist) noexcept {
-    auto result{k2::shared_memory_publish(name, m_memory.get(), ttl, as_mut, ignore_if_exist)};
-    if (!result.has_value()) [[unlikely]] {
-      const auto released{k2::shared_memory_release(m_memory.release())};
-      kphp::log::assertion(released.has_value() || released.error() == k2::errno_enoent);
-    }
-    return result;
+    return k2::shared_memory_publish(name, m_memory.get(), ttl, as_mut, ignore_if_exist);
   }
 
   std::byte* get() const noexcept {

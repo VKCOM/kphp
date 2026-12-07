@@ -1,5 +1,5 @@
 // Compiler for PHP (aka KPHP)
-// Copyright (c) 2026 LLC «V Kontakte»
+// Copyright (c) 2024 LLC «V Kontakte»
 // Distributed under the GPL v3 License, see LICENSE.notice.txt
 
 #include "runtime-light/stdlib/job-worker/job-worker-api.h"
@@ -69,6 +69,7 @@ timeout_type normalize_job_timeout(timeout_type timeout) noexcept {
   return normalized;
 }
 
+// shared memory layout: class_instance shell | inner data
 template<typename InstanceType>
 std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publish_instance(const class_instance<InstanceType>& instance,
                                                                                             bool publish_as_mut) noexcept {
@@ -96,6 +97,8 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
   }
   std::byte* const mem{alloc_result->get()};
 
+  // deep-copy the object graph into the inner area and pin all copies with ExtraRefCnt::for_job_worker_communication
+  // copies are never freed individually because the platform owns the shared memory block
   kphp::memory::pool_allocator allocator{kphp::memory::pool_allocator::external_memory{}, std::next(mem, instance_size), estimated_size,
                                          /*oom_handling_mem_size=*/0};
   if (!kphp::visitors::copy_instance_into_pool(instance_copy, allocator, ExtraRefCnt::for_job_worker_communication)) [[unlikely]] {
@@ -116,6 +119,8 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
 
 int64_t start_no_reply_task(kphp::component::stream stream, k2::shared_memory_owner request_memory) noexcept {
   auto cleanup{[](kphp::component::stream stream, k2::shared_memory_owner request_memory) noexcept -> kphp::coro::task<> {
+    // the no-reply server closes the stream once it has acquired its own reference to the request
+    // keep the client's reference until then
     co_await stream.read_all([](std::span<const std::byte>) noexcept {});
     request_memory.reset();
   }(std::move(stream), std::move(request_memory))};
@@ -125,11 +130,13 @@ int64_t start_no_reply_task(kphp::component::stream stream, k2::shared_memory_ow
 
 int64_t start_waiter_task(kphp::component::stream stream, k2::shared_memory_owner request_memory) noexcept {
   auto waiter{[](kphp::component::stream _stream, k2::shared_memory_owner request_owner) noexcept -> kphp::coro::task<class_instance<C$KphpJobWorkerResponse>> {
-    // destroy the stream at co_return, not when the coroutine frame is destroyed
+    // close the stream at co_return so the server can release its response memory
+    // the coroutine frame may outlive the completed waiter
     auto stream{std::move(_stream)};
 
     std::array<std::byte, tl::K2InvokeJobWorkerResponse{}.footprint()> response_buffer{};
     auto read_result{co_await kphp::forks::id_managed(stream.read(std::span<std::byte>{response_buffer}))};
+    // the job worker holds its own reference to the request until it exits
     request_owner.reset();
     if (!read_result.has_value() || read_result.value() != response_buffer.size()) {
       co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "job worker didn't reply");
@@ -154,6 +161,7 @@ int64_t start_waiter_task(kphp::component::stream stream, k2::shared_memory_owne
     }
     auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(const_cast<std::byte*>(response_memory.data()))};
     auto response{*response_wrapper};
+
     kphp::visitors::instance_deep_copy_visitor copy_visitor{};
     if (!copy_visitor.process_instance(response)) [[unlikely]] {
       co_return kphp::jw::make_job_worker_error(JobWorkerError::nothing_replied_error, "failed to deep-copy job worker response");
@@ -204,6 +212,7 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, t
     return false;
   }
 
+  // signal the end of the request to the server's read_all without closing the response side
   stream.shutdown_write();
 
   // === *** ============================
@@ -232,6 +241,8 @@ Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorke
 }
 
 kphp::coro::task<> release_common_memory(array<Optional<int64_t>> job_ids, k2::shared_memory_owner common_shared_memory) noexcept {
+  // keep the common piece alive until all started jobs have replied or closed their streams
+  // wait_concurrently waits for the waiter tasks without consuming their results
   for (const auto& it : std::as_const(job_ids)) {
     const auto& job_id{it.get_value()};
     if (job_id.has_value()) {
@@ -304,6 +315,8 @@ array<Optional<int64_t>> f$kphp_job_worker_start_multi(const array<class_instanc
     kphp::log::assertion(request.get() != nullptr);
     auto& request_inner{*request.get()};
 
+    // temporarily detach the common piece to avoid copying it into each request
+    // restore the original request even if the copy fails
     auto original_shared_memory_piece{request_inner.get_shared_memory_piece()};
     request_inner.set_shared_memory_piece({});
     auto expected_request_memory{deep_copy_and_publish_instance(request, true)};
@@ -315,6 +328,7 @@ array<Optional<int64_t>> f$kphp_job_worker_start_multi(const array<class_instanc
     }
 
     if (!common_shared_memory.is_null()) {
+      // attach the same separately published common piece to every copied request
       auto* copied_request{reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(expected_request_memory->get())};
       const auto& shared_memory_piece{*reinterpret_cast<const class_instance<C$KphpJobWorkerSharedMemoryPiece>*>(common_shared_memory.get())};
       copied_request->get()->set_shared_memory_piece(shared_memory_piece);
@@ -400,6 +414,8 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
   }
 
   // === *** ============================
+  // keep the worker and the published response alive until the client reads the response and closes the stream
+  // otherwise the response may be released before the client acquires its own shared memory reference
   return [](kphp::component::stream stream, k2::shared_memory_owner response_shared_memory) noexcept -> kphp::coro::task<> {
     co_await kphp::coro::io_scheduler::get().poll(stream.descriptor(), kphp::coro::poll_op::close);
     response_shared_memory.reset();

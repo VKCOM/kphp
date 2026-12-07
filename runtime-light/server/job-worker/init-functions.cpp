@@ -78,6 +78,8 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
       return;
     }
 
+    // the request already points to the common piece, but the worker must acquire its own shared memory reference
+    // the platform keeps the acquired block alive until the worker exits
     const auto common_memory{k2::shared_memory_get(kphp::jw::make_shared_memory_key(reinterpret_cast<uint64_t>(common_piece.get())))};
     if (!common_memory.has_value()) [[unlikely]] {
       kphp::log::error("failed to retrieve common job worker shared memory: error code -> {}", common_memory.error());
@@ -94,6 +96,8 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     state.stream.reset();
   }
 
+  // keep JOB_ID for compatibility with scripts that use its presence to detect job worker execution
+  // use a placeholder value because K2 does not expose a server-side job ID
   PhpScriptMutableGlobals::current().get_superglobals().v$_SERVER.set_value(string{JOB_ID.data(), JOB_ID.size()}, 0);
 
   const auto timeout{
@@ -107,6 +111,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     }
 
     kphp::log::warning("job worker timeout: class -> {}, timeout -> {}ms", state.request->get_class(), timeout.count());
+    // wait for the error response cleanup before exiting, otherwise the client may not acquire the published response in time
     auto exit{vk::final_action{[]() noexcept {
       kphp::jw::metrics::report_request_time();
       kphp::jw::metrics::report_request_error("timeout");
@@ -127,6 +132,8 @@ kphp::coro::task<> handle_exception(const char* message) noexcept {
 }
 
 kphp::coro::task<> finalize_server() noexcept {
+  // waiting for the client to receive the response must not count towards the job timeout
+  // this wait is outside the worker's control
   JobWorkerServerInstanceState::get().job_done.set();
   co_await send_error_response(JobWorkerError::nothing_replied_error, "nothing replied");
   metrics::report_request_time();
