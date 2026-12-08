@@ -29,6 +29,7 @@ struct ComponentState final : private vk::not_copyable {
   mixed runtime_config;
   string cluster_name{DEFAULT_CLUSTER_NAME.data(), DEFAULT_CLUSTER_NAME.size()};
   bool exit_after_response{};
+  int64_t job_workers_number{};
   uint64_t initial_instance_memory_size{INIT_INSTANCE_ALLOCATOR_SIZE};
   uint64_t min_instance_extra_memory_size{DEFAULT_MIN_INSTANCE_EXTRA_MEMORY_POOL_SIZE};
   uint64_t initial_instance_coroutine_memory_size{INIT_INSTANCE_COROUTINE_ALLOCATOR_SIZE};
@@ -57,6 +58,7 @@ struct ComponentState final : private vk::not_copyable {
   }
 
 private:
+  static constexpr std::string_view JOB_WORKERS_NUMBER_ARG = "job-workers-number";
   static constexpr std::string_view INI_ARG_PREFIX = "ini ";
   static constexpr std::string_view KML_DIR_ARG = "kml-dir";
   static constexpr std::string_view RUNTIME_CONFIG_ARG = "runtime-config";
@@ -87,6 +89,8 @@ private:
   void parse_cluster_name_arg(std::string_view) noexcept;
 
   void parse_exit_after_response_arg(std::string_view) noexcept;
+
+  void parse_job_workers_number_arg(std::string_view) noexcept;
 
   void parse_initial_instance_memory_size_arg(std::string_view) noexcept;
 

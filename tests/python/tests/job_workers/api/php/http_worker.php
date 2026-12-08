@@ -22,6 +22,9 @@ require_once 'utils.php';
 function do_http_worker(): void
 {
   switch ($_SERVER['PHP_SELF']) {
+    case '/test_get_job_workers_number':
+      test_get_job_workers_number();
+      break;
     case '/test_round_trip':
       test_round_trip();
       break;
@@ -131,6 +134,15 @@ function do_http_worker(): void
     default:
       critical_error('unknown test');
   }
+}
+
+// return the configured number of job workers
+function test_get_job_workers_number(): void
+{
+  echo json_encode([
+    'number' => get_job_workers_number(),
+    'enabled' => is_kphp_job_workers_enabled(),
+  ]);
 }
 
 // compare the copied exception with the original and verify its trace belongs to script memory

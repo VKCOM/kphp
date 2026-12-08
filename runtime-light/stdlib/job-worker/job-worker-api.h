@@ -15,6 +15,7 @@
 #include "runtime-common/core/allocator/script-allocator.h"
 #include "runtime-common/core/runtime-core.h"
 #include "runtime-common/core/std/containers.h"
+#include "runtime-light/components/kphp/state/component-state.h"
 #include "runtime-light/components/kphp/state/instance-state.h"
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
@@ -55,10 +56,10 @@ int64_t f$kphp_job_worker_store_response(const class_instance<C$KphpJobWorkerRes
 
 // === Misc =======================================================================================
 
-inline bool f$is_kphp_job_workers_enabled() noexcept {
-  return InstanceState::get().image_kind() == image_kind::server;
+inline int64_t f$get_job_workers_number() noexcept {
+  return InstanceState::get().image_kind() == image_kind::server ? ComponentState::get().job_workers_number : 0;
 }
 
-inline int64_t f$get_job_workers_number() noexcept {
-  return 10; // FIXME
+inline bool f$is_kphp_job_workers_enabled() noexcept {
+  return f$get_job_workers_number() > 0;
 }

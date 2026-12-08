@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -114,6 +115,14 @@ void ComponentState::parse_exit_after_response_arg(std::string_view value_view) 
   }
 }
 
+void ComponentState::parse_job_workers_number_arg(std::string_view value_view) noexcept {
+  const auto parsed{parse_uint64(value_view)};
+  if (!parsed || *parsed > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) [[unlikely]] {
+    kphp::log::error("invalid {} value: {}", JOB_WORKERS_NUMBER_ARG, value_view);
+  }
+  job_workers_number = static_cast<int64_t>(*parsed);
+}
+
 void ComponentState::parse_initial_instance_memory_size_arg(std::string_view value_view) noexcept {
   const auto parsed{parse_uint64(value_view)};
   if (!parsed) {
@@ -166,6 +175,8 @@ void ComponentState::parse_args() noexcept {
       parse_cluster_name_arg(value_view);
     } else if (key_view == EXIT_AFTER_RESPONSE_ARG) {
       parse_exit_after_response_arg(value_view);
+    } else if (key_view == JOB_WORKERS_NUMBER_ARG) {
+      parse_job_workers_number_arg(value_view);
     } else if (key_view == INITIAL_INSTANCE_MEMORY_SIZE_ARG) {
       parse_initial_instance_memory_size_arg(value_view);
     } else if (key_view == MIN_INSTANCE_EXTRA_MEMORY_SIZE_ARG) {
