@@ -1,7 +1,29 @@
 from . import JobWorkersApiTestCase
 
 
+class TestDisabledJobWorkers(JobWorkersApiTestCase):
+    @classmethod
+    def extra_class_setup(cls):
+        super().extra_class_setup()
+        if cls.should_use_k2():
+            cls.web_server.update_options({"--linking": "data/component-config-disabled.yaml"})
+        else:
+            cls.web_server.update_options({"--job-workers-ratio": 0})
+
+    def test_get_job_workers_number(self):
+        """verify that job workers are disabled when no worker count is configured"""
+        response = self.web_server.http_get(uri="/test_get_job_workers_number")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"number": 0, "enabled": False})
+
+
 class TestJobWorkers(JobWorkersApiTestCase):
+    def test_get_job_workers_number(self):
+        """verify that job workers are enabled and the configured worker count is returned"""
+        response = self.web_server.http_get(uri="/test_get_job_workers_number")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"number": 10 if self.should_use_k2() else 2, "enabled": True})
+
     def test_round_trip(self):
         """verify that a job receives the request and returns the expected response"""
         response = self.web_server.http_post(

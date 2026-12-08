@@ -3,7 +3,8 @@ components:
   script:
     image: KPHP
     scope: Request
-    args: {}
+    args:
+      job-workers-number: 10
     links:
       rpc: rpc
   rpc:
