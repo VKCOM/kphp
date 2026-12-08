@@ -118,7 +118,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     kphp::log::warning("job worker timeout: class -> {}, timeout -> {}ms", state.request->get_class(), timeout.count());
     // wait for the error response cleanup before exiting, otherwise the client may not acquire the published response in time
     auto exit{vk::final_action{[]() noexcept {
-      kphp::jw::metrics::report_request_time();
+      kphp::jw::metrics::report_total_time();
       kphp::jw::metrics::report_request_error("timeout");
       k2::exit(1);
     }}};
@@ -132,7 +132,7 @@ kphp::coro::task<> handle_exception(const char* message) noexcept {
   }
 
   co_await send_error_response(JobWorkerError::exception_error, message);
-  metrics::report_request_time();
+  metrics::report_total_time();
   metrics::report_request_error("exception");
 }
 
@@ -143,7 +143,7 @@ kphp::coro::task<> finalize_server() noexcept {
   kphp::log::assertion(state.job_done.has_value());
   state.job_done->set();
   co_await send_error_response(JobWorkerError::nothing_replied_error, "nothing replied");
-  metrics::report_request_time();
+  metrics::report_total_time();
 }
 
 } // namespace kphp::jw
