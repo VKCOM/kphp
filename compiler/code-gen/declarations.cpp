@@ -780,7 +780,13 @@ static void do_compile_generic_accept(CodeGenerator& W, ClassPtr klass, bool com
     return;
   }
   W << BEGIN;
+  const auto throwable_class = G->get_class("Throwable");
   for (auto cur_klass = klass; cur_klass; cur_klass = cur_klass->parent_class) {
+    if (cur_klass->is_builtin() && throwable_class && throwable_class->is_parent_of(cur_klass)) {
+      // throwable classes have runtime fields not represented in PHP declarations
+      W << cur_klass->src_name << "::accept(visitor);" << NL;
+      break;
+    }
     cur_klass->members.for_each([&W](const ClassMemberInstanceField& f) {
       // will generate visitor("field_name", $field_name);
       W << "visitor(\"" << f.local_name() << "\", $" << f.local_name() << ");" << NL;

@@ -1,6 +1,9 @@
 <?php
 
 use Classes\ErrorJobRequest;
+use Classes\ExceptionJobRequest;
+use Classes\ExceptionJobResponse;
+use Classes\ExceptionTraceHolder;
 use Classes\JobRequest;
 use Classes\JobResponse;
 use Classes\MixedPayload;
@@ -271,12 +274,69 @@ function run_nested_job(NestedJobRequest $request): void
   store_job_response($response);
 }
 
+// verify that the exception and its trace belong to job worker shared memory
+function assert_job_worker_exception(Throwable $exception): void
+{
+  if (
+    get_reference_counter($exception) !== JOB_WORKER_REFCNT ||
+    count($exception->getTrace()) === 0 ||
+    get_reference_counter($exception->getTrace()) !== JOB_WORKER_REFCNT + 1
+  ) {
+    critical_error("exception trace does not belong to job worker shared memory");
+  }
+}
+
+// store the copied trace in instance cache, retrying deferred writes on legacy
+function store_exception_trace_in_cache(string $key, Exception $exception): void
+{
+  $holder = new ExceptionTraceHolder($exception->getTrace());
+  $deadline = microtime(true) + 1.0;
+  while (!instance_cache_store($key, $holder, 60)) {
+    if (microtime(true) >= $deadline) {
+      critical_error("can't store exception trace in instance cache");
+      return;
+    }
+    usleep(10_000);
+  }
+}
+
+// verify that exception traces were copied into shared memory and return the exceptions
+function run_exception_copy_job(ExceptionJobRequest $request): void
+{
+  if ($request->builtin_exception === null || $request->custom_exception === null) {
+    critical_error("missing exceptions in the request");
+    return;
+  }
+  assert_job_worker_exception($request->builtin_exception);
+  assert_job_worker_exception($request->custom_exception);
+  if ($request->polymorphic_exception !== null) {
+    assert_job_worker_exception($request->polymorphic_exception);
+  }
+  if ($request->builtin_throwable !== null) {
+    assert_job_worker_exception($request->builtin_throwable);
+  }
+  if ($request->cache_key !== '') {
+    store_exception_trace_in_cache($request->cache_key, $request->custom_exception);
+  }
+
+  $response = new ExceptionJobResponse();
+  $response->builtin_exception = $request->builtin_exception;
+  $response->custom_exception = $request->custom_exception;
+  $response->polymorphic_exception = $request->polymorphic_exception;
+  $response->builtin_throwable = $request->builtin_throwable;
+  store_job_response($response);
+}
+
 // fetch the request and dispatch it to the appropriate job handler
 function do_job_worker(): void
 {
   $request = kphp_job_worker_fetch_request();
   if ($request instanceof ReferenceInvariantRequest) {
     run_job_reference_invariant($request);
+    return;
+  }
+  if ($request instanceof ExceptionJobRequest) {
+    run_exception_copy_job($request);
     return;
   }
   if ($request instanceof SharedJobRequest) {
