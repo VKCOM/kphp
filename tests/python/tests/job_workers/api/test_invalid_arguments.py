@@ -2,6 +2,15 @@ from . import JobWorkersApiTestCase
 
 
 class TestInvalidArguments(JobWorkersApiTestCase):
+    def test_nan_timeout(self):
+        """verify that all job start functions reject NaN timeouts"""
+        if not self.should_use_k2():
+            self.skipTest("legacy job workers do not validate NaN timeouts")
+        response = self.web_server.http_get(uri="/test_nan_timeout")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"start": False, "start_no_reply": False, "start_multi_count": 0})
+        self.web_server.assert_log(3 * ["timeout is NaN"], timeout=10)
+
     def test_null_request(self):
         """verify that both single job start functions reject a null request"""
         response = self.web_server.http_get(uri="/test_null_request")
