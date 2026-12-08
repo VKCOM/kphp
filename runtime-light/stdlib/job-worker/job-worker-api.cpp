@@ -25,6 +25,7 @@
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/server/job-worker/job-worker-server-state.h"
+#include "runtime-light/server/job-worker/metrics.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
 #include "runtime-light/stdlib/fork/fork-functions.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
@@ -424,6 +425,7 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
                        tls.view().size());
     return std::unexpected{JobWorkerError::store_response_cant_send_error};
   }
+  metrics::report_response_time();
 
   // === *** ============================
   // keep the worker and the published response alive until the client reads the response and closes the stream
