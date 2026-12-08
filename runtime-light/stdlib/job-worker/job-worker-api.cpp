@@ -194,17 +194,17 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, t
   }
   auto stream{std::move(*expected_stream)};
 
-  tl::storer tls{};
   const auto& request_wrapper{*reinterpret_cast<const class_instance<C$KphpJobWorkerRequest>*>(request_memory.get())};
   if (request_wrapper.get() == nullptr) {
     kphp::log::warning("can't send job: the request object shouldn't be null");
     return false;
   }
-  tl::K2InvokeJobWorkerRequest{.timeout = {.value = timeout.count()},
-                               .request_key_suffix = {.value = reinterpret_cast<uint64_t>(request_wrapper.get())},
-                               .no_reply = {.value = no_reply},
-                               .shared_memory_piece_is_external = {.value = shared_memory_piece_is_external}}
-      .store(tls);
+  const tl::K2InvokeJobWorkerRequest tl_request{.timeout = {.value = timeout.count()},
+                                                .request_key_suffix = {.value = reinterpret_cast<uint64_t>(request_wrapper.get())},
+                                                .no_reply = {.value = no_reply},
+                                                .shared_memory_piece_is_external = {.value = shared_memory_piece_is_external}};
+  tl::storer tls{tl_request.footprint()};
+  tl_request.store(tls);
 
   const auto write_result{stream.write_non_blocking(tls.view())};
   if (!write_result.has_value()) [[unlikely]] {
@@ -409,9 +409,10 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
   // === stream ============================
   auto& stream{jw_server_state.stream.value()};
 
-  tl::storer tls{};
   auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(expected_response_shared_memory->get())};
-  tl::K2InvokeJobWorkerResponse{.response_key_suffix = {.value = reinterpret_cast<uint64_t>(response_wrapper->get())}}.store(tls);
+  const tl::K2InvokeJobWorkerResponse tl_response{.response_key_suffix = {.value = reinterpret_cast<uint64_t>(response_wrapper->get())}};
+  tl::storer tls{tl_response.footprint()};
+  tl_response.store(tls);
 
   const auto write_result{stream.write_non_blocking(tls.view())};
   if (!write_result.has_value()) [[unlikely]] {
