@@ -53,6 +53,7 @@ class io_scheduler {
 
   kphp::coro::detail::poll_info::parked_polls m_parked_polls;
   kphp::coro::detail::poll_info::scheduled_coroutines m_scheduled_coroutines;
+  std::coroutine_handle<> m_control_task{};
 
   kphp::coro::instance_state& m_coro_instance_state;
 
@@ -62,6 +63,7 @@ class io_scheduler {
   auto process_timeout() noexcept -> void;
   auto process_update(k2::descriptor descriptor) noexcept -> void;
   auto process_accept(k2::descriptor descriptor) noexcept -> void;
+  auto run_control_task() noexcept -> void;
 
   auto update_timer() noexcept -> void;
   [[nodiscard]] auto add_timer_token(std::chrono::milliseconds timeout,
@@ -98,6 +100,9 @@ public:
    */
   template<kphp::coro::concepts::coroutine coroutine_type>
   auto spawn(coroutine_type coroutine) noexcept -> bool;
+
+  // Run at the next scheduler boundary, before dispatching any more ready work.
+  auto spawn_control(kphp::coro::task<> coroutine) noexcept -> void;
 
   /**
    * @brief Spawns a new coroutine that immediately starts the passed coroutine.
@@ -389,10 +394,17 @@ inline auto io_scheduler::remove_timer_token(kphp::coro::detail::poll_info::time
 }
 
 inline auto io_scheduler::empty() const noexcept -> bool {
-  return m_scheduled_coroutines.empty() && m_parked_polls.empty() && m_timed_events.empty();
+  return !m_control_task && m_scheduled_coroutines.empty() && m_parked_polls.empty() && m_timed_events.empty();
+}
+
+inline auto io_scheduler::run_control_task() noexcept -> void {
+  while (auto coroutine{std::exchange(m_control_task, {})}) {
+    kphp::coro::resume(coroutine, m_coro_instance_state.coroutine_stack_root);
+  }
 }
 
 inline auto io_scheduler::process_events() noexcept -> k2::PollStatus {
+  run_control_task();
   // process events as long as the scheduler is allowed to work and there is work to do
   for (bool keep_working{true}; keep_working; keep_working = !static_cast<bool>(k2::control_flags()->please_yield.load())) {
     size_t num_events{};
@@ -437,6 +449,7 @@ inline auto io_scheduler::process_events() noexcept -> k2::PollStatus {
       scheduled_coroutines.pop_front();
       kphp::log::assertion(static_cast<bool>(coroutine));
       kphp::coro::resume(coroutine, m_coro_instance_state.coroutine_stack_root);
+      run_control_task();
     }
   }
 
@@ -452,6 +465,11 @@ auto io_scheduler::spawn(coroutine_type coroutine) noexcept -> bool {
   }
   m_scheduled_coroutines.push_back(coroutine_node);
   return true;
+}
+
+inline auto io_scheduler::spawn_control(kphp::coro::task<> coroutine) noexcept -> void {
+  kphp::log::assertion(!m_control_task);
+  m_control_task = kphp::coro::detail::make_task_self_deleting(std::move(coroutine)).get_handle();
 }
 
 template<kphp::coro::concepts::coroutine coroutine_type>

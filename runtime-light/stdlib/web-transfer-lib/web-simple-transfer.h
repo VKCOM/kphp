@@ -9,6 +9,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <utility>
 
 #include "runtime-common/core/runtime-core.h"
 #include "runtime-light/coroutine/task.h"
@@ -45,7 +46,7 @@ inline auto open(transfer_backend backend) noexcept -> kphp::coro::task<std::exp
     return {resp_buf.data(), size};
   }};
 
-  auto resp{co_await (*session).get()->client.query(tls.view(), std::move(response_buffer_provider))};
+  auto resp{co_await (*session).get()->client.query(std::move(tls), std::move(response_buffer_provider))};
   if (!resp.has_value()) [[unlikely]] {
     kphp::log::error("failed to send request of Simple descriptor creation");
   }
@@ -96,7 +97,7 @@ inline auto perform(simple::transfer st,
   tl::storer tls{tl_perform.footprint()};
   tl_perform.store(tls);
 
-  co_return co_await details::process_simple_response(tls.view());
+  co_return co_await details::process_simple_response(std::move(tls));
 }
 
 inline auto get_response(simple::transfer st) noexcept -> kphp::coro::task<std::expected<response, error>> {
@@ -110,7 +111,7 @@ inline auto get_response(simple::transfer st) noexcept -> kphp::coro::task<std::
   tl::storer tls{web_transfer_get_resp.footprint()};
   web_transfer_get_resp.store(tls);
 
-  co_return co_await details::process_simple_response(tls.view());
+  co_return co_await details::process_simple_response(std::move(tls));
 }
 
 inline auto reset(simple::transfer st) noexcept -> kphp::coro::task<std::expected<void, error>> {
@@ -139,7 +140,7 @@ inline auto reset(simple::transfer st) noexcept -> kphp::coro::task<std::expecte
     return {resp_buf.data(), size};
   }};
 
-  auto resp{co_await (*session).get()->client.query(tls.view(), std::move(response_buffer_provider))};
+  auto resp{co_await (*session).get()->client.query(std::move(tls), std::move(response_buffer_provider))};
   if (!resp.has_value()) [[unlikely]] {
     kphp::log::error("failed to send request of Simple descriptor resetting");
   }
@@ -197,7 +198,7 @@ inline auto close(simple::transfer st) noexcept -> kphp::coro::task<std::expecte
     return {resp_buf.data(), size};
   }};
 
-  auto resp{co_await (*session).get()->client.query(tls.view(), std::move(response_buffer_provider))};
+  auto resp{co_await (*session).get()->client.query(std::move(tls), std::move(response_buffer_provider))};
   if (!resp.has_value()) [[unlikely]] {
     kphp::log::error("failed to send request of Simple descriptor closing");
   }

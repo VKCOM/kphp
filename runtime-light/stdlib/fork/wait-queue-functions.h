@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "common/containers/final_action.h"
 #include "runtime-common/core/core-types/decl/optional.h"
 #include "runtime-light/coroutine/await-set.h"
 #include "runtime-light/coroutine/task.h"
@@ -42,9 +43,11 @@ inline kphp::coro::task<std::optional<int64_t>> wait_queue_next(int64_t queue_id
     return fork_id;
   }};
 
+  if (auto value{await_set.try_next()}; value.has_value()) {
+    co_return return_awaitable_future(*value);
+  }
   if (timeout == duration_type::zero()) {
-    auto value{await_set.try_next()};
-    co_return value.has_value() ? std::optional{return_awaitable_future(*value)} : std::nullopt;
+    co_return std::nullopt;
   }
 
   static constexpr auto wait_queue_next_task{
@@ -62,7 +65,12 @@ inline kphp::coro::task<std::optional<int64_t>> wait_queue_next(int64_t queue_id
   }
 
   if (auto opt_future{*wait_result}; opt_future.has_value()) {
-    co_return return_awaitable_future(*opt_future);
+    const auto fork_id{*opt_future};
+    const auto release{vk::finally([fork_id] noexcept { return_awaitable_future(fork_id); })};
+    // A synchronous wait_queue_push() can provide the result. Don't re-enter PHP
+    // (and possibly request exit) on the pushing fork's native stack.
+    co_await kphp::coro::io_scheduler::get().schedule();
+    co_return fork_id;
   }
   kphp::log::warning("await set associated with the wait queue was destroyed");
   co_return kphp::forks::INVALID_ID;
@@ -71,7 +79,7 @@ inline kphp::coro::task<std::optional<int64_t>> wait_queue_next(int64_t queue_id
 inline void wait_queue_push(int64_t queue_id, int64_t fork_id) noexcept {
   auto& fork_instance_st{ForkInstanceState::get()};
   auto opt_info{fork_instance_st.get_info(fork_id)};
-  if (!opt_info || !(*opt_info).get().opt_handle || (*opt_info).get().awaited) [[unlikely]] {
+  if (!opt_info || opt_info->get().state == ForkInstanceState::fork_info::status::cancelled || opt_info->get().awaited) [[unlikely]] {
     kphp::log::warning("fork does not exist or has already been awaited by another fork: id -> {}", fork_id);
     return;
   }
@@ -83,18 +91,16 @@ inline void wait_queue_push(int64_t queue_id, int64_t fork_id) noexcept {
     return;
   }
 
-  auto fork_info{(*opt_info)};
-  auto fork_task{*fork_info.get().opt_handle};
-  fork_info.get().awaited = true; // future that was pushed in the wait-queue cannot be waited until it is ready (Until it returns from wait_queue_next)
+  auto& fork_info{opt_info->get()};
+  fork_info.awaited = true; // A future in a wait queue cannot be consumed until returned by wait_queue_next().
 
-  static constexpr auto wait_queue_wrapper_task{
-      [](kphp::coro::shared_task<kphp::forks::details::storage> fork_task, int64_t fork_id) noexcept -> kphp::coro::task<int64_t> {
-        co_await std::move(fork_task).when_ready();
-        co_return fork_id;
-      }};
+  static constexpr auto wait_queue_wrapper_task{[](ForkInstanceState::fork_info& info, int64_t fork_id) noexcept -> kphp::coro::task<int64_t> {
+    co_await info.wait_for_completion();
+    co_return fork_id;
+  }};
 
   auto& await_set{(*opt_await_set).get()};
-  await_set.push(wait_queue_wrapper_task(std::move(fork_task), fork_id));
+  await_set.push(wait_queue_wrapper_task(fork_info, fork_id));
 }
 
 } // namespace kphp::forks

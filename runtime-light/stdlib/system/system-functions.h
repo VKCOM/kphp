@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <concepts>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -54,8 +55,8 @@ inline constexpr std::string_view SHELL_PWUID_KEY = "shell";
 namespace kphp::system {
 
 inline auto exit(int32_t exit_code) noexcept -> kphp::coro::task<> {
-  co_await InstanceState::get().run_instance_epilogue();
-  k2::exit(exit_code);
+  InstanceState::get().request_shutdown(exit_code);
+  co_await std::suspend_always{};
 }
 
 template<std::invocable<std::span<std::byte>> output_handler_type = std::identity>

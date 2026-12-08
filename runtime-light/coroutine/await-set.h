@@ -65,6 +65,11 @@ public:
     return result_type{m_await_broker->try_get_result()};
   }
 
+  void discard_pending() noexcept {
+    kphp::log::assertion(m_await_broker != nullptr);
+    m_await_broker->discard_pending();
+  }
+
   bool empty() const noexcept {
     return size() == 0;
   }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <concepts>
+#include <coroutine>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -15,9 +16,10 @@
 
 #include "runtime-common/core/core-types/decl/optional.h"
 #include "runtime-common/core/runtime-core.h"
+#include "runtime-light/coroutine/async-stack.h"
 #include "runtime-light/coroutine/concepts.h"
+#include "runtime-light/coroutine/coroutine-state.h"
 #include "runtime-light/coroutine/io-scheduler.h"
-#include "runtime-light/coroutine/shared-task.h"
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/coroutine/type-traits.h"
 #include "runtime-light/stdlib/diagnostics/exception-functions.h"
@@ -50,10 +52,17 @@ auto id_managed(awaitable_type awaitable) noexcept -> kphp::coro::task<typename 
   const auto saved_fork_id{fork_instance_st.current_id};
   if constexpr (std::is_void_v<typename kphp::coro::awaitable_traits<awaitable_type>::awaiter_return_type>) {
     co_await std::move(awaitable);
+    // An inline wakeup can reach this point before the scheduler has cancelled the fork.
+    if (fork_instance_st.shutdown_pending()) [[unlikely]] {
+      co_await std::suspend_always{};
+    }
     fork_instance_st.current_id = saved_fork_id;
     co_return;
   } else {
     auto value{co_await std::move(awaitable)};
+    if (fork_instance_st.shutdown_pending()) [[unlikely]] {
+      co_await std::suspend_always{};
+    }
     fork_instance_st.current_id = saved_fork_id;
     co_return std::move(value);
   }
@@ -62,64 +71,79 @@ auto id_managed(awaitable_type awaitable) noexcept -> kphp::coro::task<typename 
 template<typename return_type>
 auto start(kphp::coro::task<return_type> task) noexcept -> int64_t {
   auto& fork_instance_st{ForkInstanceState::get()};
-  auto [fork_id, fork_task]{fork_instance_st.create_fork(std::move(task))};
-  auto saved_fork_id{fork_instance_st.current_id};
-  kphp::log::assertion(kphp::coro::io_scheduler::get().start(std::move(fork_task)));
-  fork_instance_st.current_id = saved_fork_id;
+  auto [fork_id, runner]{fork_instance_st.create_fork(std::move(task))};
+  const scoped_id_managed restore_id{};
+  auto& stack_root{kphp::coro::instance_state::get().coroutine_stack_root};
+  auto* caller_frame{stack_root.top_async_stack_frame};
+  kphp::coro::resume(runner, stack_root);
+  stack_root.top_async_stack_frame = caller_frame;
   return fork_id;
+}
+
+template<typename return_type>
+[[nodiscard]] auto start_interruptible(kphp::coro::task<return_type> task) noexcept {
+  struct start_operation {
+    kphp::coro::task<return_type> task;
+    int64_t fork_id{INVALID_ID};
+
+    constexpr bool await_ready() const noexcept {
+      return false;
+    }
+
+    bool await_suspend(std::coroutine_handle<>) noexcept {
+      const auto& instance{ForkInstanceState::get()};
+      if (instance.shutdown_pending()) [[unlikely]] {
+        return true;
+      }
+      fork_id = start(std::move(task));
+      // The child may have called exit() inline. Let the scheduler unwind and cancel
+      // the parent instead of letting PHP continue past fork().
+      return instance.shutdown_pending();
+    }
+
+    int64_t await_resume() const noexcept {
+      return fork_id;
+    }
+  };
+  return start_operation{std::move(task)};
 }
 
 template<typename return_type, kphp::concepts::duration duration_type>
 auto wait(int64_t fork_id, duration_type timeout) noexcept -> kphp::coro::task<std::optional<return_type>> {
+  using status = ForkInstanceState::fork_info::status;
   auto& fork_instance_st{ForkInstanceState::get()};
   auto opt_info{fork_instance_st.get_info(fork_id)};
-  if (!opt_info || !(*opt_info).get().opt_handle || (*opt_info).get().awaited) [[unlikely]] {
+  if (!opt_info || opt_info->get().state == status::cancelled || opt_info->get().awaited) [[unlikely]] {
     // TODO: uncomment this warning after we stabilize K2
     // kphp::log::warning("fork does not exist or has already been awaited by another fork: id -> {}", fork_id);
     co_return std::nullopt;
   }
 
-  auto fork_info{(*opt_info)};
-  auto fork_task{*fork_info.get().opt_handle};
-
+  auto& fork_info{opt_info->get()};
   // Important: capture current fork's info pre-co_await.
   // Fork ID is not automatically preserved across suspension points
-  auto current_fork_info{fork_instance_st.current_info()};
+  auto& current_fork_info{fork_instance_st.current_info().get()};
 
-  static constexpr auto finalize_and_load_result{[](std::reference_wrapper<ForkInstanceState::fork_info> fork_info,
-                                                    std::reference_wrapper<ForkInstanceState::fork_info> current_fork_info,
-                                                    kphp::forks::details::storage& storage) noexcept -> return_type {
-    // Execute essential housekeeping tasks to maintain proper state management.
-    // 1. Check for any exceptions that may have occurred during the fork execution. If an exception is found, propagate it to the current fork.
-    //    Clean fork_info's exception state.
-    kphp::log::assertion(std::exchange(current_fork_info.get().thrown_exception, std::move(fork_info.get().thrown_exception)).is_null());
-    // 2. Detach the shared_task from fork_info to prevent further associations, ensuring that resources are released.
-    fork_info.get().opt_handle.reset();
-    // 3. Mark the fork as awaited so further calls to wait on this fork_id won't succeed
-    fork_info.get().awaited = true;
+  if (fork_info.state == status::running) {
+    if (timeout == duration_type::zero()) {
+      co_return std::nullopt;
+    }
 
-    return storage.template load<return_type>();
-  }};
+    // WARNING: must be synchronized with runtime-light/stdlib/curl/curl-easy-functions.h::f$curl_exec_concurrently(...)
+    using namespace std::chrono_literals;
+    constexpr auto MAX_TIMEOUT{std::chrono::duration_cast<duration_type>(24h)};
+    timeout = (std::clamp(timeout, duration_type::zero(), MAX_TIMEOUT) != timeout) ? MAX_TIMEOUT : timeout;
 
-  if (timeout == duration_type::zero()) {
-    auto opt_storage{std::move(fork_task).try_get_result()};
-    co_return opt_storage.has_value() ? std::optional{finalize_and_load_result(fork_info, current_fork_info, *opt_storage)} : std::nullopt;
+    if (auto completed{co_await kphp::coro::io_scheduler::get().schedule(fork_info.wait_for_completion(), timeout)};
+        !completed || fork_instance_st.shutdown_pending() || fork_info.state != status::completed || fork_info.awaited) {
+      co_return std::nullopt;
+    }
   }
 
-  // WARNING: must be synchronized with runtime-light/stdlib/curl/curl-easy-functions.h::f$curl_exec_concurrently(...)
-  using namespace std::chrono_literals;
-  constexpr auto MAX_TIMEOUT{std::chrono::duration_cast<duration_type>(24h)};
-  constexpr auto DEFAULT_TIMEOUT{MAX_TIMEOUT};
-
-  timeout = (std::clamp(timeout, duration_type::zero(), MAX_TIMEOUT) != timeout) ? DEFAULT_TIMEOUT : timeout;
-
-  auto expected{co_await kphp::coro::io_scheduler::get().schedule(std::move(fork_task), timeout)};
-
-  if (!expected) [[unlikely]] {
-    co_return std::nullopt;
-  }
-
-  co_return finalize_and_load_result(fork_info, current_fork_info, *expected);
+  // Only wait() consumes the result and transfers the exception to the waiting fork.
+  kphp::log::assertion(std::exchange(current_fork_info.thrown_exception, std::move(fork_info.thrown_exception)).is_null());
+  fork_info.awaited = true;
+  co_return fork_info.result.template load<return_type>();
 }
 
 } // namespace kphp::forks
@@ -152,16 +176,16 @@ kphp::coro::task<return_type> f$wait_synchronously(Optional<int64_t> opt_fork_id
 // ================================================================================================
 
 inline kphp::coro::task<bool> f$wait_concurrently(int64_t fork_id) noexcept {
+  using status = ForkInstanceState::fork_info::status;
   auto& fork_instance_st{ForkInstanceState::get()};
   auto opt_info{fork_instance_st.get_info(fork_id)};
-  if (!opt_info) [[unlikely]] {
+  if (!opt_info || opt_info->get().state == status::cancelled) [[unlikely]] {
     co_return false;
   }
 
-  const auto fork_info{*opt_info};
-  if (fork_info.get().opt_handle) {
-    auto fork_task{*fork_info.get().opt_handle};
-    co_await kphp::forks::id_managed(fork_task.when_ready());
+  auto& fork_info{opt_info->get()};
+  if (fork_info.state == status::running) {
+    co_await kphp::forks::id_managed(fork_info.wait_for_completion());
   }
   co_return true;
 }

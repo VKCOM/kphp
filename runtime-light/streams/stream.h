@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "runtime-light/coroutine/io-scheduler.h"
@@ -67,6 +68,11 @@ public:
   auto set_blocking(bool blocking) noexcept -> void;
 
   auto read(std::span<std::byte> buf) const noexcept -> kphp::coro::task<std::expected<size_t, int32_t>>;
+  // Obtain a fresh destination after each poll. The caller may revoke a borrowed buffer while suspended.
+  // The provider must return a non-empty span of at most size - offset bytes while there is data left to read.
+  template<std::invocable<size_t> F>
+  requires std::convertible_to<std::invoke_result_t<F, size_t>, std::span<std::byte>>
+  auto read(size_t size, F buffer_at) const noexcept -> kphp::coro::task<std::expected<size_t, int32_t>>;
   template<std::invocable<std::span<const std::byte>> F>
   auto read_all(F f) const noexcept -> kphp::coro::task<std::expected<void, int32_t>>;
 
@@ -157,14 +163,20 @@ inline auto stream::set_blocking(bool blocking) noexcept -> void {
 }
 
 inline auto stream::read(std::span<std::byte> buf) const noexcept -> kphp::coro::task<std::expected<size_t, int32_t>> {
+  return read(buf.size(), [buf](size_t offset) noexcept { return buf.subspan(offset); });
+}
+
+template<std::invocable<size_t> F>
+requires std::convertible_to<std::invoke_result_t<F, size_t>, std::span<std::byte>>
+auto stream::read(size_t size, F buffer_at) const noexcept -> kphp::coro::task<std::expected<size_t, int32_t>> {
   if (m_non_blocking) {
-    co_return read_non_blocking(buf);
+    co_return read_non_blocking(std::invoke(buffer_at, 0));
   }
 
-  for (size_t read{}; read < buf.size();) {
+  for (size_t read{}; read < size;) {
     switch (co_await m_scheduler.poll(m_descriptor, kphp::coro::poll_op::read)) {
     case kphp::coro::poll_status::event:
-      [[likely]] read += k2::read(m_descriptor, buf.subspan(read));
+      [[likely]] read += k2::read(m_descriptor, std::invoke(buffer_at, read));
       break;
     case kphp::coro::poll_status::closed:
       [[likely]] co_return std::expected<size_t, int32_t>{read};
@@ -174,7 +186,7 @@ inline auto stream::read(std::span<std::byte> buf) const noexcept -> kphp::coro:
       co_return std::unexpected{k2::errno_ecanceled};
     }
   }
-  co_return std::expected<size_t, int32_t>{buf.size()};
+  co_return std::expected<size_t, int32_t>{size};
 }
 
 template<std::invocable<std::span<const std::byte>> F>

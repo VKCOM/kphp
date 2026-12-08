@@ -22,7 +22,7 @@
 
 namespace kphp::web::details {
 
-inline auto process_simple_response(std::span<const std::byte> request) noexcept -> kphp::coro::task<std::expected<response, error>> {
+inline auto process_simple_response(tl::storer request) noexcept -> kphp::coro::task<std::expected<response, error>> {
   auto& web_state{WebInstanceState::get()};
 
   auto session{web_state.session_get_or_init()};
@@ -82,7 +82,7 @@ inline auto process_simple_response(std::span<const std::byte> request) noexcept
     }
   }};
 
-  if (auto res{co_await (*session).get()->client.query(request, std::move(response_buffer_provider), response_handler)}; !res) [[unlikely]] {
+  if (auto res{co_await (*session).get()->client.query(std::move(request), std::move(response_buffer_provider), response_handler)}; !res) [[unlikely]] {
     kphp::log::error("failed to send request of Simple descriptor processing");
   }
   if (err.has_value()) [[unlikely]] {

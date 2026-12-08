@@ -59,7 +59,7 @@ consteval std::string_view resolve_sapi_name() noexcept {
 
 void InstanceState::init_script_execution() noexcept {
   runtime_context.init();
-  kphp::coro::task<> script_task;
+  kphp::coro::task<> script_task{};
   init_php_scripts_in_each_worker(php_script_mutable_globals_singleton, script_task);
 
   auto main_task{std::invoke(
@@ -67,13 +67,15 @@ void InstanceState::init_script_execution() noexcept {
         // wrap script with additional check for unhandled exception
         script_task = std::invoke(
             [](kphp::coro::task<> script_task) noexcept -> kphp::coro::task<> {
+              auto& script_exception{ForkInstanceState::get().current_info().get().thrown_exception};
               co_await script_task;
-              if (auto exception{std::move(ForkInstanceState::get().current_info().get().thrown_exception)}; !exception.is_null()) [[unlikely]] {
+              if (auto exception{std::move(script_exception)}; !exception.is_null()) [[unlikely]] {
                 kphp::log::error("unhandled exception {}", std::move(exception));
               }
             },
             std::move(script_task));
-        kphp::log::assertion(co_await f$wait_concurrently(kphp::forks::start(std::move(script_task))));
+        kphp::forks::start(std::move(script_task));
+        co_return;
       },
       std::move(script_task))};
   // initialize async stack
@@ -199,27 +201,59 @@ kphp::coro::task<> InstanceState::finalize_server_instance() const noexcept {
   co_return;
 }
 
-kphp::coro::task<> InstanceState::run_instance_epilogue() noexcept {
-  if (std::exchange(shutdown_state_, shutdown_state::in_progress) == shutdown_state::not_started) [[likely]] {
-    for (auto& sf : shutdown_functions) {
-      co_await sf;
+void InstanceState::request_shutdown(std::optional<int32_t> exit_code) noexcept {
+  if (exit_code) {
+    if (shutdown_state_ == shutdown_state::finished) {
+      k2::exit(*exit_code);
     }
+    shutdown_exit_code_ = exit_code;
+    if (shutdown_state_ == shutdown_state::finalizing &&
+        (instance_kind() != instance_kind::http_server || http_server_instance_state.response_state != kphp::http::response_state::sending_headers)) {
+      // Let an in-flight response finish. The only PHP executed by finalization itself
+      // is the HTTP headers callback, which can be abandoned before the response is sent.
+      return;
+    }
+  } else if (shutdown_state_ != shutdown_state::not_started) {
+    return;
   }
 
-  // to prevent performing the finalization twice
-  if (shutdown_state_ == shutdown_state::finished) [[unlikely]] {
-    co_return;
+  if (!fork_instance_state.set_shutdown_pending(true)) {
+    io_scheduler.spawn_control(start_instance_epilogue());
+  }
+}
+
+kphp::coro::task<> InstanceState::start_instance_epilogue() noexcept {
+  // Cut off old continuations before running any PHP in the new shutdown fork.
+  fork_instance_state.cancel_unfinished();
+  wait_queue_instance_state.discard_pending();
+  fork_instance_state.set_shutdown_pending(false);
+  kphp::forks::start(run_instance_epilogue(shutdown_state_ == shutdown_state::not_started));
+  co_return;
+}
+
+kphp::coro::task<> InstanceState::run_instance_epilogue(bool run_callbacks) noexcept {
+  if (run_callbacks) {
+    shutdown_state_ = shutdown_state::callbacks;
+    while (!shutdown_functions.empty()) {
+      auto callback{std::move(shutdown_functions.front())};
+      shutdown_functions.pop_front();
+      co_await kphp::forks::id_managed(std::move(callback));
+    }
+  } else {
+    // exit() during shutdown skips the remaining callbacks.
+    shutdown_functions.clear();
   }
 
+  shutdown_state_ = shutdown_state::finalizing;
   switch (image_kind()) {
   case image_kind::oneshot:
   case image_kind::multishot:
     break;
   case image_kind::cli:
-    co_await finalize_cli_instance();
+    co_await kphp::forks::id_managed(finalize_cli_instance());
     break;
   case image_kind::server:
-    co_await finalize_server_instance();
+    co_await kphp::forks::id_managed(finalize_server_instance());
     break;
   default:
     kphp::log::error("unexpected image kind: {}", std::to_underlying(image_kind()));
@@ -232,4 +266,11 @@ kphp::coro::task<> InstanceState::run_instance_epilogue() noexcept {
     web_state.session.reset();
   }
   confdata_instance_state.release();
+
+  if (shutdown_exit_code_) {
+    k2::exit(*shutdown_exit_code_);
+  }
+  if (component_state.exit_after_response) {
+    k2::exit(0);
+  }
 }

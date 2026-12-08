@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "common/mixin/not_copyable.h"
 #include "runtime-common/core/allocator/script-allocator.h"
@@ -78,7 +79,7 @@ struct InstanceState final : vk::not_copyable {
   template<image_kind>
   kphp::coro::task<> run_instance_prologue() noexcept;
 
-  kphp::coro::task<> run_instance_epilogue() noexcept;
+  void request_shutdown(std::optional<int32_t> exit_code = std::nullopt) noexcept;
 
   image_kind image_kind() const noexcept {
     return image_kind_;
@@ -132,9 +133,12 @@ private:
   kphp::coro::task<> init_server_instance() noexcept;
   kphp::coro::task<> finalize_cli_instance() noexcept;
   kphp::coro::task<> finalize_server_instance() const noexcept;
+  kphp::coro::task<> start_instance_epilogue() noexcept;
+  kphp::coro::task<> run_instance_epilogue(bool run_callbacks) noexcept;
 
-  enum class shutdown_state : uint8_t { not_started, in_progress, finished };
+  enum class shutdown_state : uint8_t { not_started, callbacks, finalizing, finished };
   shutdown_state shutdown_state_{shutdown_state::not_started};
+  std::optional<int32_t> shutdown_exit_code_{};
 
   enum image_kind image_kind_ { image_kind::invalid };
   enum instance_kind instance_kind_ { instance_kind::invalid };

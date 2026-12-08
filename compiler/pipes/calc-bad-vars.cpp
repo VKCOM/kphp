@@ -579,6 +579,10 @@ class CalcBadVars {
 
   static void calc_k2_fork(const FuncCallGraph& call_graph, const std::vector<DepData>& dep_data) {
     for (int i = 0; i < call_graph.n; ++i) {
+      if (!dep_data[i].forks.empty()) {
+        // An eagerly started child can request shutdown instead of returning to the caller.
+        call_graph.functions[i]->is_interruptible = true;
+      }
       for (const auto& fork : dep_data[i].forks) {
         fork->is_interruptible = true;
         if (!std::exchange(fork->is_k2_fork, true)) { // check only once

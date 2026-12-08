@@ -4,18 +4,32 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
+#include <variant>
 
+#include "common/containers/final_action.h"
+#include "runtime-common/core/allocator/script-allocator.h"
+#include "runtime-common/core/runtime-core.h"
+#include "runtime-common/core/std/containers.h"
 #include "runtime-light/coroutine/event.h"
+#include "runtime-light/coroutine/io-scheduler.h"
+#include "runtime-light/coroutine/shared-task.h"
 #include "runtime-light/coroutine/task.h"
+#include "runtime-light/coroutine/void-value.h"
+#include "runtime-light/coroutine/when-any.h"
+#include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/stdlib/component/inter-component-session/details/function-wrapper.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
 #include "runtime-light/streams/stream.h"
@@ -42,7 +56,7 @@ private:
   query_id_type query_count{};
 
   // ======== WRITER ========
-  struct writer {
+  struct writer : public refcountable_php_classes<writer> {
     bool is_occupied{false};
     query_id_type occupied_by{0};
     query2notifier_type req_finish_notifier{};
@@ -104,22 +118,28 @@ private:
       co_return;
     }
 
-    auto write(shared_transport_type t, query_id_type qid, std::span<const std::byte> payload) noexcept -> kphp::coro::task<std::expected<void, int32_t>> {
-      req_finish_notifier.emplace(qid, kphp::coro::event{});
+    static auto write(class_instance<writer> owner, shared_transport_type transport, query_id_type qid,
+                      tl::storer payload) noexcept -> kphp::coro::task<std::expected<void, int32_t>> {
+      auto& state{*owner.get()};
+      state.req_finish_notifier.emplace(qid, kphp::coro::event{});
 
-      // The protocol design assumes that interrupting the transfer in the middle of a frame leads to critical error.
-      // Therefore, we need to write the request in a separate coroutine.
-      // This technique prevents integrity violations when this coroutine is cancelled.
-      kphp::coro::io_scheduler::get().start(process_write(t, qid, payload));
-      co_await req_finish_notifier[qid];
+      // A frame must finish writing even if the querying fork is cancelled. The
+      // detached writer owns both the serialized request and its writer state.
+      static constexpr auto write_frame{
+          [](class_instance<writer> frame_owner, shared_transport_type transport, query_id_type qid, tl::storer payload) noexcept -> kphp::coro::task<> {
+            co_await frame_owner.get()->process_write(std::move(transport), qid, payload.view());
+          }};
+      kphp::coro::io_scheduler::get().start(write_frame(owner, std::move(transport), qid, std::move(payload)));
+      co_await state.req_finish_notifier[qid];
 
-      kphp::log::assertion(req_status.contains(qid));
-      if (const auto status{req_status[qid]}; status != k2::errno_ok) {
+      kphp::log::assertion(state.req_status.contains(qid));
+      if (const auto status{state.req_status[qid]}; status != k2::errno_ok) {
         co_return std::unexpected{status};
       }
       co_return std::expected<void, int32_t>{};
     }
-  } writer;
+  };
+  class_instance<writer> writer_state{};
 
   // ======== READER ========
   struct reader {
@@ -141,12 +161,13 @@ private:
     reader(const shared_ctx_type& _ctx, shared_transport_type _t) noexcept
         : ctx(_ctx),
           interrupter(reader::wait_until_interrupt(_ctx)),
-          runner(reader::run(_ctx, std::move(_t), interrupter)){};
+          runner(reader::run(_ctx, std::move(_t), interrupter)) {};
 
     static auto run(shared_ctx_type ctx, shared_transport_type t, kphp::coro::shared_task<void> interrupter) noexcept -> kphp::coro::shared_task<void> {
-      // Allocate buffer for header
+      static constexpr size_t DISCARD_CHUNK_SIZE{2048};
       tl::InterComponentSessionResponseHeader resp_header{};
       std::array<std::byte, resp_header.footprint()> resp_header_buf{};
+      std::array<std::byte, DISCARD_CHUNK_SIZE> discard_buffer{};
 
       while (!ctx.get()->interrupted.is_set()) {
         // Read response header or interrupt
@@ -168,41 +189,31 @@ private:
           break;
         }
         const auto qid{resp_header.id.value};
-        const auto size{resp_header.size.value};
+        const auto size{static_cast<size_t>(resp_header.size.value)};
         kphp::log::debug("read {} bytes for query #{} ", size, qid);
 
         // Ensure that buffer for response is provided
         auto& buffer_providers{ctx.get()->query2resp_buffer_provider};
-        auto it_buffer_provider{buffer_providers.find(qid)};
+        const auto it_buffer_provider{buffer_providers.find(qid)};
 
-        // Response provider is not present => read response into dummy buffer, just to keep consistency
-        if (it_buffer_provider == buffer_providers.end()) {
-          kphp::stl::vector<std::byte, kphp::memory::script_allocator> sink_buffer{size};
-          std::span<std::byte> sink_resp{sink_buffer.data(), sink_buffer.size()};
-          kphp::log::debug("response buffer provider is not present for query #{}, read response into dummy buffer", qid);
-          // Read dummy payload
-          if (auto res{co_await t.get()->stream.read(sink_resp)}; !res) [[unlikely]] {
-            kphp::log::warning("an error occurred while reading the payload from a stream: {}", res.error());
-            ctx.get()->error = res.error();
-            break;
+        const auto resp{it_buffer_provider != buffer_providers.end() ? it_buffer_provider->second(size) : std::span<std::byte>{}};
+        const auto buffer_at{[&buffer_providers, &discard_buffer, qid, size, resp](size_t offset) noexcept {
+          if (buffer_providers.contains(qid)) [[likely]] {
+            return resp.subspan(offset);
           }
-          continue;
-        }
-
-        // Response provider is present => make an appropriate buffer slice for the response
-        auto resp{it_buffer_provider->second(size)};
-        ctx.get()->query2resp[qid] = resp;
-
-        // Read payload
-        if (auto res{co_await t.get()->stream.read(resp)}; !res) [[unlikely]] {
+          // The query can be cancelled while the reader is parked. Drain the rest
+          // of the frame without touching its former owner's response buffer.
+          return std::span<std::byte>{discard_buffer}.first(std::min(discard_buffer.size(), size - offset));
+        }};
+        if (auto res{co_await t.get()->stream.read(size, buffer_at)}; !res) [[unlikely]] {
           kphp::log::warning("an error occurred while reading the payload from a stream: {}", res.error());
           ctx.get()->error = res.error();
           break;
         }
-        kphp::log::debug("resp buffer first byte: {} Resp buffer last byte: {} ", static_cast<uint8_t>(*std::next(resp.begin(), 0)),
-                         static_cast<uint8_t>(*std::next(resp.begin(), resp.size() - 1)));
-
-        // Ensure that notifier is present and notify
+        if (!buffer_providers.contains(qid)) {
+          continue;
+        }
+        ctx.get()->query2resp[qid] = resp;
         kphp::log::assertion(ctx.get()->resp_finish_notifier.contains(qid));
         ctx.get()->resp_finish_notifier[qid].set();
       }
@@ -236,6 +247,7 @@ private:
 
   explicit client(kphp::component::stream&& s) noexcept
       : transport(make_instance<refcountable_transport_type>(refcountable_transport_type{.stream = std::move(s)})),
+        writer_state{make_instance<writer>()},
         reader({make_instance<reader::refcountable_ctx_type>(), transport}) {
     auto& scheduler{kphp::coro::io_scheduler::get()};
     // Interrupter is needed to immediately stop the reader at the end of the client's lifetime
@@ -260,14 +272,14 @@ public:
   client(client&& other) noexcept
       : transport(other.transport), // NOLINT // Intentionally call of copy constructor for shared transport
         query_count(std::exchange(other.query_count, std::numeric_limits<query_id_type>::max())),
-        writer(std::move(other.writer)),
+        writer_state{std::move(other.writer_state)},
         reader(other.reader) /* Intentionally call of copy constructor for shared reader  */ {}
 
   auto operator=(client&& other) noexcept -> client& {
     if (this != std::addressof(other)) {
       transport = other.transport; // Intentionally call of copy assignment for shared transport
       query_count = std::exchange(other.query_count, std::numeric_limits<query_id_type>::max());
-      writer = std::move(other.writer);
+      writer_state = std::move(other.writer_state);
       reader = other.reader; // Intentionally call of copy assignment for shared reader
     }
     return *this;
@@ -281,11 +293,11 @@ public:
   template<std::invocable<size_t> B, std::invocable<std::span<std::byte>> R>
   requires std::is_convertible_v<std::invoke_result_t<B, size_t>, std::span<std::byte>> &&
                std::same_as<std::invoke_result_t<R, std::span<std::byte>>, client::response_readiness>
-  auto query(std::span<const std::byte> request, B response_buffer_provider, R response_handler) noexcept -> kphp::coro::task<std::expected<void, int32_t>>;
+  auto query(tl::storer request, B response_buffer_provider, R response_handler) noexcept -> kphp::coro::task<std::expected<void, int32_t>>;
 
   template<std::invocable<size_t> B>
   requires std::is_convertible_v<std::invoke_result_t<B, size_t>, std::span<std::byte>>
-  auto query(std::span<const std::byte> request, B response_buffer_provider) noexcept -> kphp::coro::task<std::expected<std::span<std::byte>, int32_t>>;
+  auto query(tl::storer request, B response_buffer_provider) noexcept -> kphp::coro::task<std::expected<std::span<std::byte>, int32_t>>;
 };
 
 inline auto client::create(std::string_view component_name) noexcept -> std::expected<client, int32_t> {
@@ -300,8 +312,7 @@ inline auto client::create(std::string_view component_name) noexcept -> std::exp
 template<std::invocable<size_t> B, std::invocable<std::span<std::byte>> R>
 requires std::is_convertible_v<std::invoke_result_t<B, size_t>, std::span<std::byte>> &&
              std::same_as<std::invoke_result_t<R, std::span<std::byte>>, client::response_readiness>
-auto client::query(std::span<const std::byte> request, B response_buffer_provider,
-                   R response_handler) noexcept -> kphp::coro::task<std::expected<void, int32_t>> {
+auto client::query(tl::storer request, B response_buffer_provider, R response_handler) noexcept -> kphp::coro::task<std::expected<void, int32_t>> {
   // If any reader error has previously occurred
   if (reader.ctx.get() == nullptr) [[unlikely]] {
     co_return std::unexpected(k2::errno_eshutdown);
@@ -316,7 +327,7 @@ auto client::query(std::span<const std::byte> request, B response_buffer_provide
   // Register a new query and send the request
   reader.register_query(query_id, details::function_wrapper<std::span<std::byte>, size_t>{std::move(response_buffer_provider)});
   kphp::log::debug("client creates query #{}", query_id);
-  if (auto res{co_await writer.write(transport, query_id, request)}; !res) [[unlikely]] {
+  if (auto res{co_await writer::write(writer_state, transport, query_id, std::move(request))}; !res) [[unlikely]] {
     co_return std::move(res);
   }
   kphp::log::debug("client wrote request for query #{}", query_id);
@@ -350,12 +361,13 @@ auto client::query(std::span<const std::byte> request, B response_buffer_provide
 
 template<std::invocable<size_t> B>
 requires std::is_convertible_v<std::invoke_result_t<B, size_t>, std::span<std::byte>>
-auto client::query(std::span<const std::byte> request, B response_buffer_provider) noexcept -> kphp::coro::task<std::expected<std::span<std::byte>, int32_t>> {
+auto client::query(tl::storer request, B response_buffer_provider) noexcept -> kphp::coro::task<std::expected<std::span<std::byte>, int32_t>> {
   std::span<std::byte> response{};
-  auto res{co_await query(request, std::move(response_buffer_provider), [&response](std::span<std::byte> resp) noexcept -> client::response_readiness {
-    response = resp;
-    return response_readiness::ready;
-  })};
+  auto res{
+      co_await query(std::move(request), std::move(response_buffer_provider), [&response](std::span<std::byte> resp) noexcept -> client::response_readiness {
+        response = resp;
+        return response_readiness::ready;
+      })};
   if (!res.has_value()) [[unlikely]] {
     co_return std::unexpected{res.error()};
   }

@@ -8,11 +8,9 @@
 #include <coroutine>
 #include <memory>
 #include <utility>
-#include <variant>
 
 #include "common/containers/intrusive-list.h"
 #include "common/mixin/not_copyable.h"
-#include "common/wrappers/overloaded.h"
 #include "runtime-common/core/allocator/script-allocator-managed.h"
 #include "runtime-light/coroutine/async-stack.h"
 #include "runtime-light/coroutine/coroutine-state.h"
@@ -22,10 +20,9 @@ namespace kphp::coro {
 
 class event {
   struct event_controller : public kphp::memory::script_allocator_managed, private vk::not_copyable {
-    // 1) std::monostate => not set and no coroutines are waiting
-    // 2) non empty list => linked list of coroutines waiting for the event to trigger
-    // 3) empty list => the event is triggered and all coroutines are resumed
-    std::variant<std::monostate, vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>>> m_state;
+    // Waiters also unlink when destroyed, so an empty list doesn't mean the event was set.
+    bool m_set{};
+    vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>> m_awaiters{};
 
     auto set() noexcept -> void;
     auto unset() noexcept -> void;
@@ -100,11 +97,7 @@ auto event::awaiter::await_suspend(std::coroutine_handle<caller_promise_type> aw
   // possibly this assertion is unnecessary, but it is left, because it was there earlier
   kphp::log::assertion(!m_controller.is_set());
 
-  if (std::holds_alternative<std::monostate>(m_controller.m_state)) {
-    m_controller.m_state = vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>>{};
-  }
-
-  std::get<vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>>>(m_controller.m_state).push_front(m_awaiting_coroutine_node);
+  m_controller.m_awaiters.push_front(m_awaiting_coroutine_node);
 }
 
 inline auto event::awaiter::await_resume() noexcept -> void {
@@ -116,13 +109,12 @@ inline auto event::awaiter::await_resume() noexcept -> void {
 }
 
 inline auto event::event_controller::set() noexcept -> void {
-  if (std::holds_alternative<std::monostate>(m_state)) {
-    m_state = vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>>{};
+  if (std::exchange(m_set, true)) {
     return;
   }
 
   vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>> awaiters;
-  awaiters.splice(awaiters.begin(), std::get<vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>>>(m_state));
+  awaiters.splice(awaiters.begin(), m_awaiters);
   while (!awaiters.empty()) {
     auto coroutine{awaiters.front()};
     /*
@@ -136,15 +128,11 @@ inline auto event::event_controller::set() noexcept -> void {
 }
 
 inline auto event::event_controller::unset() noexcept -> void {
-  if (is_set()) {
-    m_state = std::monostate{};
-  }
+  m_set = false;
 }
 
 inline auto event::event_controller::is_set() const noexcept -> bool {
-  return std::visit(overloaded([](std::monostate) noexcept { return false; },
-                               [](const vk::intrusive::list<vk::intrusive::list_node<std::coroutine_handle<>>>& list) noexcept { return list.empty(); }),
-                    m_state);
+  return m_set;
 }
 
 inline auto event::set() noexcept -> void {

@@ -121,6 +121,21 @@ public:
     return result_t{std::move(result)};
   }
 
+  // The caller must have detached its consumers first. Keep results that are already ready.
+  void discard_pending() noexcept {
+    kphp::log::assertion(m_awaiters.empty());
+    for (auto pos{m_tasks_storage.begin()}; pos != m_tasks_storage.end();) {
+      const auto coroutine{*pos};
+      if (coroutine.done()) {
+        ++pos;
+        continue;
+      }
+      pos = m_tasks_storage.erase(pos);
+      --m_tasks_count;
+      coroutine.destroy();
+    }
+  }
+
   void abort_all() noexcept {
     m_ready_tasks = nullptr;
     detach_all();

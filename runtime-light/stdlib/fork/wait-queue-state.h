@@ -22,6 +22,12 @@ public:
 
   static WaitQueueInstanceState& get() noexcept;
 
+  void discard_pending() noexcept {
+    for (auto& [_, queue] : m_queues) {
+      queue.discard_pending();
+    }
+  }
+
   [[nodiscard]] int64_t create_queue() noexcept {
     const int64_t wait_queue_id{m_next_wait_queue_id++};
     m_queues.emplace(wait_queue_id, kphp::coro::await_set<int64_t>{});
