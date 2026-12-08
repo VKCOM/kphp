@@ -68,7 +68,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
   }
   state.stream.emplace(std::move(request_stream));
   state.request = reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(const_cast<std::byte*>(shared_memory->data())); // NOLINT(performance-no-int-to-ptr)
-  state.job_done.unset();
+  state.job_done.emplace();
   state.no_reply = invoke_request.no_reply.value;
 
   if (invoke_request.shared_memory_piece_is_external.value) {
@@ -105,7 +105,8 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
 
   kphp::coro::io_scheduler::get().spawn([](std::chrono::milliseconds timeout) -> kphp::coro::task<> {
     auto& state{JobWorkerServerInstanceState::get()};
-    auto result{co_await kphp::coro::when_any(wait_for_job_done(state.job_done), wait_for_job_timeout(timeout))};
+    kphp::log::assertion(state.job_done.has_value());
+    auto result{co_await kphp::coro::when_any(wait_for_job_done(*state.job_done), wait_for_job_timeout(timeout))};
     if (!std::holds_alternative<job_timeout_marker>(result)) {
       co_return;
     }
@@ -134,7 +135,9 @@ kphp::coro::task<> handle_exception(const char* message) noexcept {
 kphp::coro::task<> finalize_server() noexcept {
   // waiting for the client to receive the response must not count towards the job timeout
   // this wait is outside the worker's control
-  JobWorkerServerInstanceState::get().job_done.set();
+  auto& state{JobWorkerServerInstanceState::get()};
+  kphp::log::assertion(state.job_done.has_value());
+  state.job_done->set();
   co_await send_error_response(JobWorkerError::nothing_replied_error, "nothing replied");
   metrics::report_request_time();
 }
