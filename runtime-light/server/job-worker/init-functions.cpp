@@ -4,15 +4,19 @@
 
 #include "runtime-light/server/job-worker/init-functions.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 #include <variant>
 
 #include "common/containers/final_action.h"
 #include "runtime-common/core/runtime-core.h"
 #include "runtime-light/components/kphp/state/instance-state.h"
 #include "runtime-light/core/globals/php-script-globals.h"
+#include "runtime-light/coroutine/event.h"
+#include "runtime-light/coroutine/io-scheduler.h"
 #include "runtime-light/coroutine/when-any.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/server/job-worker/job-worker-server-state.h"
@@ -103,7 +107,7 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
   const auto timeout{
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration<double, std::chrono::seconds::period>{invoke_request.timeout.value})};
 
-  kphp::coro::io_scheduler::get().spawn([](std::chrono::milliseconds timeout) -> kphp::coro::task<> {
+  kphp::coro::io_scheduler::get().spawn([](std::chrono::milliseconds timeout) noexcept -> kphp::coro::task<> {
     auto& state{JobWorkerServerInstanceState::get()};
     kphp::log::assertion(state.job_done.has_value());
     auto result{co_await kphp::coro::when_any(wait_for_job_done(*state.job_done), wait_for_job_timeout(timeout))};

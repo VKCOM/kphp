@@ -44,13 +44,13 @@ constexpr timeout_type MAX_TIMEOUT{std::chrono::days{1}};
 
 namespace {
 
-enum class InstancePublishError : uint8_t {
+enum class instance_publish_error : uint8_t {
   invalid_instance,
   allocation_failed,
   publish_failed,
 };
 
-bool job_workers_api_allowed() {
+bool job_workers_api_allowed() noexcept {
   if (!f$is_kphp_job_workers_enabled()) {
     kphp::log::warning("can't send job: job workers disabled");
     return false;
@@ -76,10 +76,10 @@ std::optional<timeout_type> normalize_job_timeout(timeout_type timeout) noexcept
 
 // shared memory layout: class_instance shell | inner data
 template<typename InstanceType>
-std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publish_instance(const class_instance<InstanceType>& instance,
-                                                                                            bool publish_as_mut) noexcept {
+std::expected<k2::shared_memory_owner, instance_publish_error> deep_copy_and_publish_instance(const class_instance<InstanceType>& instance,
+                                                                                              bool publish_as_mut) noexcept {
   if (instance.is_null()) {
-    return std::unexpected{InstancePublishError::invalid_instance};
+    return std::unexpected{instance_publish_error::invalid_instance};
   }
   using instance_type = std::decay_t<decltype(instance)>;
 
@@ -88,7 +88,7 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
   kphp::visitors::instance_deep_estimate_size_visitor estimate_size_visitor{};
   if (!estimate_size_visitor.process_instance(instance_copy)) [[unlikely]] {
     kphp::log::warning("failed to estimate job worker instance size: class -> {}", instance.get_class());
-    return std::unexpected{InstancePublishError::invalid_instance};
+    return std::unexpected{instance_publish_error::invalid_instance};
   }
   const size_t estimated_size{estimate_size_visitor.get_estimated_size()};
   constexpr size_t instance_size{sizeof(instance_type)};
@@ -98,7 +98,7 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
   if (!alloc_result.has_value()) [[unlikely]] {
     kphp::log::warning("failed to allocate job worker shared memory: class -> {}, size -> {}, error code -> {}", instance.get_class(), shared_memory_size,
                        alloc_result.error());
-    return std::unexpected{InstancePublishError::allocation_failed};
+    return std::unexpected{instance_publish_error::allocation_failed};
   }
   std::byte* const mem{alloc_result->get()};
 
@@ -108,7 +108,7 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
                                          /*oom_handling_mem_size=*/0};
   if (!kphp::visitors::copy_instance_into_pool(instance_copy, allocator, ExtraRefCnt::for_job_worker_communication)) [[unlikely]] {
     kphp::log::warning("failed to deep-copy job worker instance into shared memory: class -> {}, estimated size -> {}", instance.get_class(), estimated_size);
-    return std::unexpected{InstancePublishError::invalid_instance};
+    return std::unexpected{instance_publish_error::invalid_instance};
   }
   std::construct_at(reinterpret_cast<instance_type*>(mem), std::move(instance_copy));
 
@@ -116,7 +116,7 @@ std::expected<k2::shared_memory_owner, InstancePublishError> deep_copy_and_publi
   const auto key{kphp::jw::make_shared_memory_key(reinterpret_cast<uint64_t>(wrapper->get()))};
   if (auto publish_result{alloc_result->publish(key, 0, publish_as_mut, true)}; !publish_result.has_value()) [[unlikely]] {
     kphp::log::warning("failed to publish job worker shared memory: class -> {}, error code -> {}", instance.get_class(), publish_result.error());
-    return std::unexpected{InstancePublishError::publish_failed};
+    return std::unexpected{instance_publish_error::publish_failed};
   }
 
   return std::move(*alloc_result);
@@ -397,11 +397,11 @@ std::expected<kphp::coro::task<>, JobWorkerError> kphp::jw::send_response(const 
   auto expected_response_shared_memory{deep_copy_and_publish_instance(response, false)};
   if (!expected_response_shared_memory.has_value()) {
     switch (expected_response_shared_memory.error()) {
-    case InstancePublishError::invalid_instance:
+    case instance_publish_error::invalid_instance:
       return std::unexpected{JobWorkerError::store_response_incorrect_call_error};
-    case InstancePublishError::allocation_failed:
+    case instance_publish_error::allocation_failed:
       return std::unexpected{JobWorkerError::store_response_too_big_error};
-    case InstancePublishError::publish_failed:
+    case instance_publish_error::publish_failed:
       return std::unexpected{JobWorkerError::store_response_cant_send_error};
     }
   }
