@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -21,9 +22,11 @@
 namespace kphp::jw {
 
 inline kphp::stl::string<kphp::memory::script_allocator> make_shared_memory_key(uint64_t suffix) noexcept {
-  static constexpr std::string_view SHARED_MEMORY_NAME_PREFIX{"#job-worker/"};
+  static constexpr std::string_view PREFIX{"#job-worker/"};
+  static constexpr size_t SUFFIX_LENGTH{16};
   kphp::stl::string<kphp::memory::script_allocator> key;
-  std::format_to(std::back_inserter(key), "{}{:016x}", SHARED_MEMORY_NAME_PREFIX, suffix);
+  key.reserve(PREFIX.size() + SUFFIX_LENGTH);
+  std::format_to(std::back_inserter(key), "{}{:0{}x}", PREFIX, suffix, SUFFIX_LENGTH);
   return key;
 }
 
