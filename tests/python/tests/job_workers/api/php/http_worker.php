@@ -1,6 +1,10 @@
 <?php
 
+use Classes\CustomJobException;
 use Classes\ErrorJobRequest;
+use Classes\ExceptionJobRequest;
+use Classes\ExceptionJobResponse;
+use Classes\ExceptionTraceHolder;
 use Classes\JobRequest;
 use Classes\JobResponse;
 use Classes\MixedPayload;
@@ -64,6 +68,12 @@ function do_http_worker(): void
       test_reference_invariant();
       echo json_encode(true);
       break;
+    case '/test_copy_exceptions':
+      test_copy_exceptions();
+      break;
+    case '/test_copy_exception_trace_to_cache':
+      test_copy_exception_trace_to_cache();
+      break;
     case '/test_start_no_reply':
       test_start_no_reply();
       break;
@@ -118,6 +128,107 @@ function do_http_worker(): void
     default:
       critical_error('unknown test');
   }
+}
+
+// compare the copied exception with the original and verify its trace belongs to script memory
+function assert_copied_exception(Throwable $source, Throwable $copied): void
+{
+  $checks = [
+    'class' => get_class($copied) === get_class($source),
+    'message' => $copied->getMessage() === $source->getMessage(),
+    'code' => $copied->getCode() === $source->getCode(),
+    'file' => $copied->getFile() === $source->getFile(),
+    'line' => $copied->getLine() === $source->getLine(),
+    'trace' => $copied->getTrace() === $source->getTrace(),
+    'trace refcount' => get_reference_counter($copied->getTrace()) < JOB_WORKER_REFCNT,
+  ];
+  foreach ($checks as $field => $matches) {
+    if (!$matches) {
+      critical_error("copied exception: incorrect {$field}");
+      return;
+    }
+  }
+}
+
+// verify that round-tripping exceptions preserves builtin runtime fields and user-defined fields
+function test_copy_exceptions(): void
+{
+  $builtin_exception = new Exception('builtin exception', 1);
+  $custom_exception = new CustomJobException('custom exception', 2);
+  $custom_exception->details = str_repeat('details', 10);
+  $polymorphic_exception = new CustomJobException('polymorphic exception', 3);
+  $polymorphic_exception->details = str_repeat('polymorphic details', 10);
+  $builtin_throwable = new ValueError('builtin derived error', 4);
+  $request = new ExceptionJobRequest();
+  $request->builtin_exception = $builtin_exception;
+  $request->custom_exception = $custom_exception;
+  $request->polymorphic_exception = $polymorphic_exception;
+  $request->builtin_throwable = $builtin_throwable;
+
+  /** @var future<KphpJobWorkerResponse>|false */
+  $job_id = kphp_job_worker_start($request, 5.0);
+  if ($job_id === false) {
+    critical_error("can't start exception copy job");
+    return;
+  }
+
+  $response = instance_cast(wait($job_id), ExceptionJobResponse::class);
+  if ($response === null || $response->builtin_exception === null || $response->custom_exception === null) {
+    critical_error("unexpected exception copy response");
+    return;
+  }
+
+  assert_copied_exception($builtin_exception, $response->builtin_exception);
+  assert_copied_exception($custom_exception, $response->custom_exception);
+  if ($response->custom_exception->details !== $custom_exception->details) {
+    critical_error("custom exception fields were not copied correctly");
+    return;
+  }
+
+  if ($response->polymorphic_exception === null || $response->builtin_throwable === null) {
+    critical_error("missing polymorphic exceptions in the response");
+    return;
+  }
+  assert_copied_exception($polymorphic_exception, $response->polymorphic_exception);
+  assert_copied_exception($builtin_throwable, $response->builtin_throwable);
+
+  $copied_polymorphic_exception = instance_cast($response->polymorphic_exception, CustomJobException::class);
+  if ($copied_polymorphic_exception === null || $copied_polymorphic_exception->details !== $polymorphic_exception->details) {
+    critical_error("polymorphic exception fields were not copied correctly");
+    return;
+  }
+
+  echo json_encode(true);
+}
+
+// verify that a copied exception trace can be stored and fetched from instance cache
+function test_copy_exception_trace_to_cache(): void
+{
+  $exception = new CustomJobException('cached trace', 3);
+  $request = new ExceptionJobRequest();
+  $request->builtin_exception = new Exception('builtin exception');
+  $request->custom_exception = $exception;
+  $request->cache_key = 'jw_exception_trace';
+
+  /** @var future<KphpJobWorkerResponse>|false */
+  $job_id = kphp_job_worker_start($request, 5.0);
+  if ($job_id === false || !(wait($job_id) instanceof ExceptionJobResponse)) {
+    critical_error("exception trace job failed");
+    return;
+  }
+
+  $holder = instance_cache_fetch(ExceptionTraceHolder::class, $request->cache_key);
+  if (
+    $holder === null ||
+    $holder->trace !== $exception->getTrace() ||
+    get_reference_counter($holder) !== INSTANCE_CACHE_REFCNT ||
+    get_reference_counter($holder->trace) !== INSTANCE_CACHE_REFCNT + 1
+  ) {
+    critical_error("exception trace was not copied into instance cache");
+    return;
+  }
+
+  echo json_encode(true);
 }
 
 // start one job and return its response to the http client

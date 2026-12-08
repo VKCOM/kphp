@@ -38,6 +38,15 @@ struct C$Throwable : public refcountable_polymorphic_php_classes_virt<> {
     return static_cast<int32_t>(vk::murmur_hash<uint32_t>(name_view.data(), name_view.size()));
   }
 
+  // keep Throwable concrete for the class_instance null-access fallback
+  virtual C$Throwable* virtual_builtin_clone() const noexcept {
+    return new C$Throwable{*this};
+  }
+
+  virtual size_t virtual_builtin_sizeof() const noexcept {
+    return sizeof(*this);
+  }
+
   template<class Visitor, bool process_raw_trace = true>
   void generic_accept(Visitor&& visitor) noexcept {
     visitor("message", $message);
@@ -122,11 +131,11 @@ inline void exception_initialize(const Throwable& e, const string& message, int6
 struct C$Exception : public C$Throwable {
   ~C$Exception() override = default;
 
-  C$Exception* virtual_builtin_clone() const noexcept {
+  C$Exception* virtual_builtin_clone() const noexcept override {
     return new C$Exception{*this};
   }
 
-  size_t virtual_builtin_sizeof() const noexcept {
+  size_t virtual_builtin_sizeof() const noexcept override {
     return sizeof(*this);
   }
 
@@ -171,11 +180,11 @@ inline string f$Exception$$getTraceAsString(const Exception& e) noexcept {
 struct C$Error : public C$Throwable {
   ~C$Error() override = default;
 
-  C$Error* virtual_builtin_clone() const noexcept {
+  C$Error* virtual_builtin_clone() const noexcept override {
     return new C$Error{*this};
   }
 
-  size_t virtual_builtin_sizeof() const noexcept {
+  size_t virtual_builtin_sizeof() const noexcept override {
     return sizeof(*this);
   }
 
@@ -218,138 +227,322 @@ inline string f$Error$$getTraceAsString(const Error& e) noexcept {
 // ================================================================================================
 
 struct C$ArithmeticError : public C$Error {
+  C$ArithmeticError* virtual_builtin_clone() const noexcept override {
+    return new C$ArithmeticError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "ArithmeticError";
   }
 };
 
 struct C$DivisionByZeroError : public C$ArithmeticError {
+  C$DivisionByZeroError* virtual_builtin_clone() const noexcept override {
+    return new C$DivisionByZeroError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "DivisionByZeroError";
   }
 };
 
 struct C$AssertionError : public C$Error {
+  C$AssertionError* virtual_builtin_clone() const noexcept override {
+    return new C$AssertionError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "AssertionError";
   }
 };
 
 struct C$CompileError : public C$Error {
+  C$CompileError* virtual_builtin_clone() const noexcept override {
+    return new C$CompileError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "CompileError";
   }
 };
 
 struct C$ParseError : public C$CompileError {
+  C$ParseError* virtual_builtin_clone() const noexcept override {
+    return new C$ParseError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "ParseError";
   }
 };
 
 struct C$TypeError : public C$Error {
+  C$TypeError* virtual_builtin_clone() const noexcept override {
+    return new C$TypeError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "TypeError";
   }
 };
 
 struct C$ArgumentCountError : public C$TypeError {
+  C$ArgumentCountError* virtual_builtin_clone() const noexcept override {
+    return new C$ArgumentCountError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "ArgumentCountError";
   }
 };
 
 struct C$ValueError : public C$Error {
+  C$ValueError* virtual_builtin_clone() const noexcept override {
+    return new C$ValueError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "ValueError";
   }
 };
 
 struct C$UnhandledMatchError : public C$Error {
+  C$UnhandledMatchError* virtual_builtin_clone() const noexcept override {
+    return new C$UnhandledMatchError{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "UnhandledMatchError";
   }
 };
 
 struct C$LogicException : public C$Exception {
+  C$LogicException* virtual_builtin_clone() const noexcept override {
+    return new C$LogicException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "LogicException";
   }
 };
 
 struct C$BadFunctionCallException : public C$LogicException {
+  C$BadFunctionCallException* virtual_builtin_clone() const noexcept override {
+    return new C$BadFunctionCallException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "BadFunctionCallException";
   }
 };
 
 struct C$BadMethodCallException : public C$BadFunctionCallException {
+  C$BadMethodCallException* virtual_builtin_clone() const noexcept override {
+    return new C$BadMethodCallException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "BadMethodCallException";
   }
 };
 
 struct C$DomainException : public C$LogicException {
+  C$DomainException* virtual_builtin_clone() const noexcept override {
+    return new C$DomainException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "DomainException";
   }
 };
 
 struct C$InvalidArgumentException : public C$LogicException {
+  C$InvalidArgumentException* virtual_builtin_clone() const noexcept override {
+    return new C$InvalidArgumentException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "InvalidArgumentException";
   }
 };
 
 struct C$LengthException : public C$LogicException {
+  C$LengthException* virtual_builtin_clone() const noexcept override {
+    return new C$LengthException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "LengthException";
   }
 };
 
 struct C$OutOfRangeException : public C$LogicException {
+  C$OutOfRangeException* virtual_builtin_clone() const noexcept override {
+    return new C$OutOfRangeException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "OutOfRangeException";
   }
 };
 
 struct C$RuntimeException : public C$Exception {
+  C$RuntimeException* virtual_builtin_clone() const noexcept override {
+    return new C$RuntimeException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "RuntimeException";
   }
 };
 
 struct C$OutOfBoundsException : public C$RuntimeException {
+  C$OutOfBoundsException* virtual_builtin_clone() const noexcept override {
+    return new C$OutOfBoundsException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "OutOfBoundsException";
   }
 };
 
 struct C$OverflowException : public C$RuntimeException {
+  C$OverflowException* virtual_builtin_clone() const noexcept override {
+    return new C$OverflowException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "OverflowException";
   }
 };
 
 struct C$RangeException : public C$RuntimeException {
+  C$RangeException* virtual_builtin_clone() const noexcept override {
+    return new C$RangeException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "RangeException";
   }
 };
 
 struct C$UnderflowException : public C$RuntimeException {
+  C$UnderflowException* virtual_builtin_clone() const noexcept override {
+    return new C$UnderflowException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "UnderflowException";
   }
 };
 
 struct C$UnexpectedValueException : public C$RuntimeException {
+  C$UnexpectedValueException* virtual_builtin_clone() const noexcept override {
+    return new C$UnexpectedValueException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "UnexpectedValueException";
   }
 };
 
 struct C$Random$RandomException : public C$Exception {
+  C$Random$RandomException* virtual_builtin_clone() const noexcept override {
+    return new C$Random$RandomException{*this};
+  }
+
+  size_t virtual_builtin_sizeof() const noexcept override {
+    return sizeof(*this);
+  }
+
   const char* get_class() const noexcept override {
     return "Random\\RandomException";
   }
