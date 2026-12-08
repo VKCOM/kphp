@@ -195,7 +195,7 @@ kphp::coro::task<> InstanceState::finalize_server_instance() const noexcept {
     break;
   }
   case instance_kind::job_server:
-    co_await kphp::jw::finalize_server();
+    co_await kphp::forks::id_managed(kphp::jw::finalize_server());
     break;
   case instance_kind::rpc_server:
     break;
