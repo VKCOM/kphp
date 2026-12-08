@@ -107,6 +107,9 @@ function do_http_worker(): void
     case '/test_null_request':
       test_null_request();
       break;
+    case '/test_nan_timeout':
+      test_nan_timeout();
+      break;
     case '/test_invalid_mixed_request':
       test_invalid_mixed_request();
       break;
@@ -677,6 +680,19 @@ function test_null_request(): void
   echo json_encode([
     'start' => $job_id !== false,
     'start_no_reply' => kphp_job_worker_start_no_reply($request, 5.0),
+  ]);
+}
+
+// attempt to start jobs with a NaN timeout
+function test_nan_timeout(): void
+{
+  $request = new JobRequest();
+  /** @var future<KphpJobWorkerResponse>|false */
+  $job_id = kphp_job_worker_start($request, NAN);
+  echo json_encode([
+    'start' => $job_id !== false,
+    'start_no_reply' => kphp_job_worker_start_no_reply($request, NAN),
+    'start_multi_count' => count(kphp_job_worker_start_multi([$request], NAN)),
   ]);
 }
 

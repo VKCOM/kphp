@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -57,7 +58,11 @@ bool job_workers_api_allowed() {
   return true;
 }
 
-timeout_type normalize_job_timeout(timeout_type timeout) noexcept {
+std::optional<timeout_type> normalize_job_timeout(timeout_type timeout) noexcept {
+  if (std::isnan(timeout.count())) [[unlikely]] {
+    kphp::log::warning("can't send job: timeout is NaN");
+    return std::nullopt;
+  }
   if (timeout < timeout_type::zero()) {
     return MAX_TIMEOUT;
   }
@@ -230,14 +235,17 @@ Optional<int64_t> kphp_job_worker_start_impl(const class_instance<C$KphpJobWorke
     kphp::log::warning("can't send job: the request shouldn't be null");
     return false;
   }
-  timeout = normalize_job_timeout(timeout);
+  const auto normalized_timeout{normalize_job_timeout(timeout)};
+  if (!normalized_timeout.has_value()) [[unlikely]] {
+    return false;
+  }
 
   auto expected_request_memory{deep_copy_and_publish_instance(request, true)};
   if (!expected_request_memory.has_value()) {
     return false;
   }
 
-  return start_one_job_worker(std::move(*expected_request_memory), timeout, no_reply, false);
+  return start_one_job_worker(std::move(*expected_request_memory), *normalized_timeout, no_reply, false);
 }
 
 kphp::coro::task<> release_common_memory(array<Optional<int64_t>> job_ids, k2::shared_memory_owner common_shared_memory) noexcept {
@@ -270,6 +278,9 @@ array<Optional<int64_t>> f$kphp_job_worker_start_multi(const array<class_instanc
   }
 
   const auto timeout{normalize_job_timeout(timeout_type{timeout_s})};
+  if (!timeout.has_value()) [[unlikely]] {
+    return {};
+  }
 
   // === common shared memory piece ============================
   static constexpr auto get_request{[](const auto& it) noexcept -> std::optional<class_instance<C$KphpJobWorkerRequest>> {
@@ -333,7 +344,7 @@ array<Optional<int64_t>> f$kphp_job_worker_start_multi(const array<class_instanc
       const auto& shared_memory_piece{*reinterpret_cast<const class_instance<C$KphpJobWorkerSharedMemoryPiece>*>(common_shared_memory.get())};
       copied_request->get()->set_shared_memory_piece(shared_memory_piece);
     }
-    const auto job_id{start_one_job_worker(std::move(*expected_request_memory), timeout, false, !common_shared_memory.is_null())};
+    const auto job_id{start_one_job_worker(std::move(*expected_request_memory), *timeout, false, !common_shared_memory.is_null())};
     any_job_started = any_job_started || job_id.has_value();
     result.set_value(it.get_key(), job_id);
   }
