@@ -152,25 +152,7 @@ const char* mc_parse_value(const char* result, int result_len, const char** key,
 }
 
 mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags) {
-  mixed result;
-  if (flags & MEMCACHE_COMPRESSED) {
-    flags ^= MEMCACHE_COMPRESSED;
-    string::size_type uncompressed_len = 0;
-    result_str = gzuncompress_raw({result_str, static_cast<string::size_type>(result_str_len)}, &uncompressed_len);
-    result_str_len = uncompressed_len;
-  }
-
-  if (flags & MEMCACHE_SERIALIZED) {
-    flags ^= MEMCACHE_SERIALIZED;
-    result = unserialize_raw(result_str, result_str_len);
-  } else if (flags & MEMCACHE_JSON_SERIALIZED) {
-    flags ^= MEMCACHE_JSON_SERIALIZED;
-    result = json_decode({result_str, static_cast<size_t>(result_str_len)}).value_or(mixed{});
-  } else {
-    result = string(result_str, result_str_len);
-  }
-
-  return result;
+  return mc_get_value(result_str, result_str_len, flags, [](size_t /*bytes*/) noexcept { return true; });
 }
 
 void mc_set_callback(const char* result, int result_len __attribute__((unused))) {

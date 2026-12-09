@@ -85,9 +85,14 @@ public:
   static_assert(vk::is_type_in_list<BASE, index_entry, lev_pmemcached_store, lev_pmemcached_store_forever>{}, "unexpected type");
 
   mixed get_value_as_var() const noexcept {
+    return get_value_as_var([](size_t /*bytes*/) noexcept { return true; });
+  }
+
+  template<typename predicate>
+  mixed get_value_as_var(predicate&& is_enough_memory_for) const noexcept {
     const char *mem = BASE::data + BASE::key_len;
     const int size = BASE::data_len;
-    return size <= 0 ? mixed{string{}} : mc_get_value(mem, size, get_flags());
+    return size <= 0 ? mixed{string{}} : mc_get_value(mem, size, get_flags(), is_enough_memory_for);
   }
 
   size_t get_data_size() const noexcept {

@@ -739,10 +739,18 @@ private:
         return OperationStatus::no_update;
       }
 
+      // what is left to allocate after the value is decoded
+      const size_t bytes_to_keep_after_decoding = bytes_for_node_emplacement;
+      if (E.get_flags() != 0 && !decode_processing_value(E, bytes_to_keep_after_decoding)) {
+        return OperationStatus::throttled_out;
+      }
       if (is_new_value(E, first_key_it->second)) {
+        if (!decode_processing_value(E, bytes_to_keep_after_decoding)) {
+          return OperationStatus::throttled_out;
+        }
         // put the previous value to garbage and overwrite it with a new value
         put_confdata_element_value_into_garbage(first_key_it->second);
-        first_key_it->second = get_processing_value(E);
+        first_key_it->second = processing_value_;
         return OperationStatus::full_update;
       }
       return OperationStatus::ttl_update_only;
@@ -792,15 +800,24 @@ private:
                                  "array_for_second_key copying on store")) {
       return OperationStatus::throttled_out;
     }
+    // what is left to allocate after the value is decoded
+    const size_t bytes_to_keep_after_decoding = bytes_for_copying_array_for_second_key + bytes_for_node_emplacement;
+    // the value is always needed for a new key and for comparing with the previous one if it's serialized
+    if ((!prev_value || E.get_flags() != 0) && !decode_processing_value(E, bytes_to_keep_after_decoding)) {
+      return OperationStatus::throttled_out;
+    }
     if (!prev_value) {
       // move old element data to garbage; it will be a copy with RC detachment
       put_confdata_var_into_garbage(array_for_second_key, ConfdataGarbageDestroyWay::shallow_first);
-      array_for_second_key.set_value(processing_key_.make_second_key_copy(), get_processing_value(E));
+      array_for_second_key.set_value(processing_key_.make_second_key_copy(), processing_value_);
       // array insertion will detach the array RC
       assert(array_for_second_key.get_reference_counter() == 1);
       return OperationStatus::full_update;
     }
     if (is_new_value(E, *prev_value)) {
+      if (!decode_processing_value(E, bytes_to_keep_after_decoding)) {
+        return OperationStatus::throttled_out;
+      }
       // move old element data to garbage; it will be a copy with RC detachment
       put_confdata_var_into_garbage(array_for_second_key, ConfdataGarbageDestroyWay::shallow_first);
       array_for_second_key.mutate_if_shared();
@@ -810,7 +827,7 @@ private:
       assert(array_for_second_key.get_reference_counter() == 1);
       // put the previous value to garbage and overwrite it with a new value
       put_confdata_element_value_into_garbage(second_key_it.get_value());
-      second_key_it.get_value() = get_processing_value(E);
+      second_key_it.get_value() = processing_value_;
       return OperationStatus::full_update;
     }
     return OperationStatus::ttl_update_only;
@@ -942,7 +959,7 @@ private:
   template<class BASE, int OPERATION>
   bool is_new_value(const lev_confdata_store_wrapper<BASE, OPERATION> &E, const mixed &prev_value) noexcept {
     if (E.get_flags()) {
-      return !equals(get_processing_value(E), prev_value);
+      return !equals(processing_value_, prev_value);
     }
     // (E.get_flags() == 0) -> new value is a string
     if (!prev_value.is_string()) {
@@ -952,12 +969,24 @@ private:
     return vk::string_view{prev_str_value.c_str(), prev_str_value.size()} != E.get_value_as_string();
   }
 
+  // Decodes the value of `E` into `processing_value_` unless it's already there. Every allocation is checked against
+  // the pool, keeping `bytes_to_keep` untouched for what the operation allocates afterwards.
+  // Returns false if there is not enough memory; the replayer is switched to the OOM state then.
   template<class BASE, int OPERATION>
-  const mixed &get_processing_value(const lev_confdata_store_wrapper<BASE, OPERATION> &E) noexcept {
-    if (processing_value_.is_null()) {
-      processing_value_ = E.get_value_as_var();
+  bool decode_processing_value(const lev_confdata_store_wrapper<BASE, OPERATION> &E, size_t bytes_to_keep) noexcept {
+    if (!processing_value_.is_null()) {
+      return true;
     }
-    return processing_value_;
+    bool not_enough_memory = false;
+    auto is_enough_memory_for = [this, bytes_to_keep, &not_enough_memory](size_t bytes) noexcept {
+      not_enough_memory = not_enough_memory || !check_has_enough_memory(bytes + bytes_to_keep, "decoding the value");
+      return !not_enough_memory;
+    };
+    processing_value_ = E.get_value_as_var(is_enough_memory_for);
+    if (not_enough_memory) {
+      processing_value_.clear();
+    }
+    return !not_enough_memory;
   }
 
   bool is_key_blacklisted(vk::string_view key) const noexcept {

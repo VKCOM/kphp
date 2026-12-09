@@ -4,13 +4,17 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
 #include "common/algorithms/hashes.h"
 #include "runtime-common/core/runtime-core.h"
+#include "runtime-common/stdlib/serialization/json-functions.h"
+#include "runtime-common/stdlib/serialization/serialize-functions.h"
 #include "runtime-common/stdlib/visitors/dummy-visitor-methods.h"
 #include "runtime-common/stdlib/visitors/memory-visitors.h"
+#include "runtime/zlib.h"
 
 void init_memcache_lib();
 void free_memcache_lib();
@@ -19,11 +23,34 @@ const string mc_prepare_key(const string& key);
 
 mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags);
 
-bool mc_is_immediate_query(const string& key);
-
 inline constexpr int64_t MEMCACHE_SERIALIZED = 1U << 0U;
 inline constexpr int64_t MEMCACHE_COMPRESSED = 1U << 1U;
 inline constexpr int64_t MEMCACHE_JSON_SERIALIZED = 1U << 4U;
+
+template<typename predicate>
+mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags, predicate&& is_enough_memory_for) {
+  mixed result;
+  if (flags & MEMCACHE_COMPRESSED) {
+    flags ^= MEMCACHE_COMPRESSED;
+    string::size_type uncompressed_len = 0;
+    result_str = gzuncompress_raw({result_str, static_cast<string::size_type>(result_str_len)}, &uncompressed_len);
+    result_str_len = uncompressed_len;
+  }
+
+  if (flags & MEMCACHE_SERIALIZED) {
+    flags ^= MEMCACHE_SERIALIZED;
+    result = unserialize_raw(result_str, result_str_len, is_enough_memory_for);
+  } else if (flags & MEMCACHE_JSON_SERIALIZED) {
+    flags ^= MEMCACHE_JSON_SERIALIZED;
+    result = json_decode({result_str, static_cast<size_t>(result_str_len)}).value_or(mixed{});
+  } else if (result_str_len < string::max_size() && is_enough_memory_for(string::estimate_memory_usage(result_str_len) + 1)) {
+    result = string(result_str, result_str_len);
+  }
+
+  return result;
+}
+
+bool mc_is_immediate_query(const string& key);
 
 struct C$Memcache : public abstract_refcountable_php_interface {
 public:
