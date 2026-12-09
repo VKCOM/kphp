@@ -1046,7 +1046,7 @@ void array<T>::clear() {
 template<class T>
 T& array<T>::operator[](int64_t int_key) {
   if (is_vector()) {
-    if (p->is_vector_internal_or_last_index(int_key)) {
+    if (is_vector_compatible_key(int_key)) {
       if (int_key == p->size) {
         mutate_if_vector_needs_space();
         return p->emplace_back_vector_value();
@@ -1133,7 +1133,7 @@ template<class T>
 template<class... Args>
 void array<T>::emplace_value(int64_t int_key, Args&&... args) noexcept {
   if (is_vector()) {
-    if (p->is_vector_internal_or_last_index(int_key)) {
+    if (is_vector_compatible_key(int_key)) {
       if (int_key == p->size) {
         mutate_if_vector_needs_space();
         p->emplace_back_vector_value(std::forward<Args>(args)...);

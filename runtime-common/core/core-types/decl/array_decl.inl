@@ -255,6 +255,20 @@ public:
   // we can create true vector
   bool has_no_string_keys() const noexcept;
 
+  static constexpr size_t max_size() noexcept {
+    return array_inner::MAX_HASHTABLE_SIZE;
+  }
+
+  // shows if an element with this key can be stored in a vector without converting it into a map
+  bool is_vector_compatible_key(int64_t int_key) const noexcept {
+    return p->is_vector_internal_or_last_index(int_key);
+  }
+
+  bool is_vector_compatible_key(const string& string_key) const noexcept {
+    int64_t int_key{};
+    return string_key.try_to_int(&int_key) && is_vector_compatible_key(int_key);
+  }
+
   static size_t estimate_size(int64_t n, bool is_vector) noexcept {
     return array_inner::estimate_size(n, is_vector);
   }
