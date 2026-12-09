@@ -4,12 +4,15 @@
 
 #include "runtime-light/components/kphp/state/instance-state.h"
 
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "runtime-common/core/allocator/script-allocator.h"
@@ -27,6 +30,7 @@
 #include "runtime-light/stdlib/component/component-api.h"
 #include "runtime-light/stdlib/confdata/confdata-constants.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
+#include "runtime-light/stdlib/diagnostics/metrics.h"
 #include "runtime-light/stdlib/fork/fork-functions.h"
 #include "runtime-light/stdlib/fork/fork-state.h"
 #include "runtime-light/stdlib/time/time-functions.h"
@@ -153,7 +157,14 @@ kphp::coro::task<> InstanceState::run_instance_prologue() noexcept {
   }
 
   if (k2::component_access(kphp::confdata::COMPONENT_LINK_ALIAS) == k2::errno_ok) { // TODO: we want to do it during either component state init or warmup
+    const auto started_at{kphp::time::now()};
     co_await confdata_instance_state.init();
+    const auto elapsed{std::chrono::duration_cast<std::chrono::microseconds>(kphp::time::now() - started_at)};
+
+    // Match k2-node's StatsHouse tag slots and microsecond units.
+    using tag = std::pair<std::string_view, std::string_view>;
+    const std::array tags{tag{"3", k2::describe()->image_name}, tag{"4", "confdata_init"}};
+    std::ignore = kphp::diagnostics::metric::empty().send_value("k2_instance_time", tags, static_cast<double>(elapsed.count()));
   } else {
     kphp::log::info("confdata initialization skipped: component link '{}' is unavailable", kphp::confdata::COMPONENT_LINK_ALIAS);
   }
