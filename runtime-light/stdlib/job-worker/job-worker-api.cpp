@@ -37,7 +37,7 @@
 #include "runtime-light/tl/tl-functions.h"
 #include "runtime-light/tl/tl-types.h"
 
-constexpr const char* JOB_WORKER_COMPONENT_NAME{"_self"};
+constexpr const char* JOB_WORKER_COMPONENT_NAME{"job-worker"};
 
 using timeout_type = std::chrono::duration<double>;
 constexpr timeout_type MIN_TIMEOUT{std::chrono::milliseconds{50}};
