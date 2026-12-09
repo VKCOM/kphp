@@ -43,16 +43,23 @@ constexpr auto CONFDATA_METRICS_INTERVAL{std::chrono::seconds{1}};
 
 // Event decoding stays component-local: only the writer sees serialization
 // flags, while readers consume the already-decoded shared `mixed` values.
-auto decode_value(const tl::confdata::keyValuePair& event) noexcept -> mixed {
+template<typename predicate_type>
+auto decode_value(const tl::confdata::keyValuePair& event, predicate_type& is_enough_memory_for) noexcept -> mixed {
   if (event.is_php_serialized.value && event.is_json_serialized.value) [[unlikely]] {
     kphp::log::warning("confdata value has both php_serialized and json_serialized flags set: key -> {}", event.key.value);
     return {};
   }
+
   if (event.is_php_serialized.value) {
-    return unserialize_raw(event.value.value.data(), static_cast<string::size_type>(event.value.value.size()));
+    return unserialize_raw(event.value.value.data(), static_cast<string::size_type>(event.value.value.size()), is_enough_memory_for);
   } else if (event.is_json_serialized.value) {
     return json_decode(event.value.value).value_or(mixed{});
   }
+
+  if (!(event.value.value.size() < string::max_size() && is_enough_memory_for(string::estimate_memory_usage(event.value.value.size()) + 1))) [[unlikely]] {
+    return {};
+  }
+
   return string{event.value.value.data(), static_cast<string::size_type>(event.value.value.size())};
 }
 
@@ -502,9 +509,11 @@ auto InstanceState::apply_events(kphp::confdata::storage& storage, kphp::confdat
       kphp::log::warning("confdata event key is too long and was ignored: size -> {}", event.inner.key.value.size());
       continue;
     }
-    const auto applied{event.inner.value.value.empty() ? (++m_delete_events_count, editor.erase(event.inner.key.value))
-                                                       : (++m_update_events_count, editor.upsert(event.inner.key.value, event.inner.value.value.size(),
-                                                                                                 [&event] noexcept { return decode_value(event.inner); }))};
+
+    const auto decode{[&event](auto& is_enough_memory_for) noexcept { return decode_value(event.inner, is_enough_memory_for); }};
+    const auto applied{event.inner.value.value.empty()
+                           ? (++m_delete_events_count, editor.erase(event.inner.key.value))
+                           : (++m_update_events_count, editor.upsert(event.inner.key.value, event.inner.value.value.size(), decode))};
     if (!applied) [[unlikely]] {
       const auto usage{storage.memory_usage()};
       kphp::log::warning("not enough confdata shared memory to apply event: key -> {}, used -> {}, threshold -> {}, capacity -> {}", event.inner.key.value,

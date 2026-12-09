@@ -275,6 +275,22 @@ class storage::editor final {
   auto retire_for_recursive_destruction(const mixed& value) noexcept -> void;
 
 public:
+  /**
+   * Predicate handed to the value factory of `upsert`: `(bytes)` says whether the shared pool can still take an
+   * allocation of that many bytes. A refusal is remembered by the editor and fails the whole upsert.
+   */
+  class memory_check final {
+    editor& m_editor;
+
+  public:
+    explicit memory_check(editor& owner) noexcept
+        : m_editor{owner} {}
+
+    auto operator()(size_t bytes) noexcept -> bool {
+      return m_editor.check_has_enough_memory({bytes});
+    }
+  };
+
   editor(editor&& other) noexcept;
   editor(const editor&) = delete;
   auto operator=(const editor& other) -> editor& = delete;
@@ -282,13 +298,15 @@ public:
   ~editor();
 
   /**
-   * Constructs `value_factory()` under this piece's shared allocator and
+   * Constructs `value_factory(memory_check&)` under this piece's shared allocator and
    * applies the resulting value to every denormalized representation of `key`.
+   * The factory must call the `memory_check` before each allocation it makes; if the check ever refuses,
+   * the factory's result is discarded and nothing is applied.
    * `encoded_value_size` supplies the legacy 10x decoding memory estimate.
    * On memory failure, this editor must be cancelled; earlier changes are unpublished.
    */
-  template<std::invocable value_factory_type>
-  requires std::same_as<std::invoke_result_t<value_factory_type>, mixed> && std::is_nothrow_invocable_v<value_factory_type>
+  template<typename value_factory_type>
+  requires std::is_nothrow_invocable_r_v<mixed, value_factory_type, memory_check&>
   [[nodiscard]] auto upsert(std::string_view key, size_t encoded_value_size,
                             value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error>;
   /** Applies one deletion to every denormalized representation of `key`. */
@@ -300,8 +318,8 @@ public:
   auto cancel() noexcept -> void;
 };
 
-template<std::invocable value_factory_type>
-requires std::same_as<std::invoke_result_t<value_factory_type>, mixed> && std::is_nothrow_invocable_v<value_factory_type>
+template<typename value_factory_type>
+requires std::is_nothrow_invocable_r_v<mixed, value_factory_type, storage::editor::memory_check&>
 auto storage::editor::upsert(std::string_view key, size_t encoded_value_size,
                              value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error> {
   kphp::log::assertion(m_owner != nullptr);
@@ -316,8 +334,11 @@ auto storage::editor::upsert(std::string_view key, size_t encoded_value_size,
 
   bool changed{};
   m_owner->with_storage_allocator([this, key, &value_factory, &changed] noexcept {
-    const mixed value{std::invoke(std::forward<value_factory_type>(value_factory))};
-    changed = apply_upsert(key, value);
+    memory_check is_enough_memory_for{*this};
+    const mixed value{std::invoke(std::forward<value_factory_type>(value_factory), is_enough_memory_for)};
+    if (!m_memory_exhausted) [[likely]] {
+      changed = apply_upsert(key, value);
+    }
     m_last_retired_value.clear();
   });
   m_changed = changed || m_changed;
