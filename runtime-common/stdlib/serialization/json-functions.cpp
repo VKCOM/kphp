@@ -329,6 +329,7 @@ void json_skip_blanks(const char* s, size_t& i) noexcept {
   }
 }
 
+// TODO: recursion depth handling
 bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view json_obj_magic_key) noexcept {
   if (!v.is_null()) {
     v.destroy();

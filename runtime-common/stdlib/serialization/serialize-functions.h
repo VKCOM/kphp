@@ -85,10 +85,9 @@ bool convert_to_map_if_required(array<mixed>& res, const key_type& key, int64_t 
   return true;
 }
 
+// TODO: recursion depth handling
 template<typename predicate>
-int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_depth, predicate& check_is_enough_memory_for) noexcept {
-  static constexpr size_t MAX_DEPTH{4096};
-
+int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& check_is_enough_memory_for) noexcept {
   if (!out_var_value.is_null()) {
     out_var_value = mixed{};
   }
@@ -202,7 +201,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
         len = len * 10 + s[j++] - '0';
       }
 
-      if (j > 0 && len >= 0 && len <= array<mixed>::max_size() && s[j] == ':' && s[j + 1] == '{' && curr_depth < MAX_DEPTH) {
+      if (j > 0 && len >= 0 && len <= array<mixed>::max_size() && s[j] == ':' && s[j + 1] == '{') {
         s += j + 2;
         s_len -= j + 4;
 
@@ -232,7 +231,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
                     return 0;
                   }
 
-                  int length = do_unserialize(s, s_len, res[intval], curr_depth + 1, check_is_enough_memory_for);
+                  int length = do_unserialize(s, s_len, res[intval], check_is_enough_memory_for);
                   if (!length) {
                     return 0;
                   }
@@ -264,7 +263,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
                     return 0;
                   }
 
-                  int length = do_unserialize(s, s_len, res[key], curr_depth + 1, check_is_enough_memory_for);
+                  int length = do_unserialize(s, s_len, res[key], check_is_enough_memory_for);
                   if (!length) {
                     return 0;
                   }
@@ -307,7 +306,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
                   return 0;
                 }
 
-                int length = do_unserialize(s, s_len, res[key], curr_depth + 1, check_is_enough_memory_for);
+                int length = do_unserialize(s, s_len, res[key], check_is_enough_memory_for);
                 if (!length) {
                   return 0;
                 }
@@ -354,7 +353,7 @@ template<typename predicate>
 mixed unserialize_raw(const char* v, int32_t v_len, predicate&& check_is_enough_memory_for) noexcept {
   mixed result;
 
-  if (impl_::do_unserialize(v, v_len, result, 0, check_is_enough_memory_for) == v_len) {
+  if (impl_::do_unserialize(v, v_len, result, check_is_enough_memory_for) == v_len) {
     return result;
   }
 
