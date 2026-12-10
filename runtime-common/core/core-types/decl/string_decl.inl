@@ -243,6 +243,12 @@ public:
   inline size_type estimate_memory_usage() const;
   inline static size_type estimate_memory_usage(size_t len) noexcept;
 
+  template<typename predicate>
+  static bool is_enough_memory_to_create(size_t len, predicate&& check_is_enough_memory_for) noexcept {
+    // estimate_memory_usage doesn't count the terminating NUL
+    return len < max_size() && std::forward<predicate>(check_is_enough_memory_for)(estimate_memory_usage(len) + 1);
+  }
+
   inline static constexpr size_t inner_sizeof() noexcept {
     return sizeof(string_inner);
   }

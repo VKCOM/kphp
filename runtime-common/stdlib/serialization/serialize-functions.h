@@ -62,24 +62,16 @@ void PhpSerializer::serialize(const Optional<T>& opt) noexcept {
   }
 }
 
-inline constexpr size_t UNSERIALIZE_MAX_DEPTH{4096};
-
-template<typename predicate>
-bool is_enough_memory_for_string(predicate& is_enough_memory_for, size_t length) noexcept {
-  // string::estimate_memory_usage doesn't count the terminating NUL
-  return length < string::max_size() && is_enough_memory_for(string::estimate_memory_usage(length) + 1);
-}
-
 // Inserting a key that doesn't fit a vector converts the array into a map, then keeps growing.
 // Do the conversion up front for the declared length instead,
 // so that inserting at most `declared_len` keys never reallocates.
 template<typename predicate, typename key_type>
-bool convert_to_map_if_required(predicate& is_enough_memory_for, array<mixed>& res, const key_type& key, int64_t declared_len) noexcept {
+bool convert_to_map_if_required(array<mixed>& res, const key_type& key, int64_t declared_len, predicate& check_is_enough_memory_for) noexcept {
   if (!res.is_vector() || res.is_vector_compatible_key(key)) {
     return true;
   }
 
-  if (!is_enough_memory_for(array<mixed>::estimate_size(declared_len, false))) {
+  if (!check_is_enough_memory_for(array<mixed>::estimate_size(declared_len, false))) {
     return false;
   }
 
@@ -94,7 +86,9 @@ bool convert_to_map_if_required(predicate& is_enough_memory_for, array<mixed>& r
 }
 
 template<typename predicate>
-int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_depth, predicate& is_enough_memory_for) noexcept {
+int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_depth, predicate& check_is_enough_memory_for) noexcept {
+  static constexpr size_t MAX_DEPTH{4096};
+
   if (!out_var_value.is_null()) {
     out_var_value = mixed{};
   }
@@ -148,7 +142,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
           }
 
           if (k == j) {
-            if (!is_enough_memory_for_string(is_enough_memory_for, j)) {
+            if (!string::is_enough_memory_to_create(j, check_is_enough_memory_for)) {
               return 0;
             }
 
@@ -182,7 +176,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
         s += j + 2;
 
         if (s[len] == '"' && s[len + 1] == ';') {
-          if (!is_enough_memory_for_string(is_enough_memory_for, len)) {
+          if (!string::is_enough_memory_to_create(len, check_is_enough_memory_for)) {
             return 0;
           }
 
@@ -208,7 +202,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
         len = len * 10 + s[j++] - '0';
       }
 
-      if (j > 0 && len >= 0 && len <= array<mixed>::max_size() && s[j] == ':' && s[j + 1] == '{' && curr_depth < UNSERIALIZE_MAX_DEPTH) {
+      if (j > 0 && len >= 0 && len <= array<mixed>::max_size() && s[j] == ':' && s[j + 1] == '{' && curr_depth < MAX_DEPTH) {
         s += j + 2;
         s_len -= j + 4;
 
@@ -217,7 +211,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
           size = array_size(len, s[1] == ':' && s[2] == '0' && s[3] == ';');
         }
 
-        if (!is_enough_memory_for(array<mixed>::estimate_size(size.size, size.is_vector))) {
+        if (!check_is_enough_memory_for(array<mixed>::estimate_size(size.size, size.is_vector))) {
           return 0;
         }
 
@@ -234,11 +228,11 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
                   s += k + 1;
                   s_len -= k + 3;
 
-                  if (!convert_to_map_if_required(is_enough_memory_for, res, intval, declared_len)) {
+                  if (!convert_to_map_if_required(res, intval, declared_len, check_is_enough_memory_for)) {
                     return 0;
                   }
 
-                  int length = do_unserialize(s, s_len, res[intval], curr_depth + 1, is_enough_memory_for);
+                  int length = do_unserialize(s, s_len, res[intval], curr_depth + 1, check_is_enough_memory_for);
                   if (!length) {
                     return 0;
                   }
@@ -259,18 +253,18 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
                 }
 
                 if (q == k) {
-                  if (!is_enough_memory_for_string(is_enough_memory_for, k)) {
+                  if (!string::is_enough_memory_to_create(k, check_is_enough_memory_for)) {
                     return 0;
                   }
 
                   string key(s, k);
                   s += k + 1;
                   s_len -= k + 3;
-                  if (!convert_to_map_if_required(is_enough_memory_for, res, key, declared_len)) {
+                  if (!convert_to_map_if_required(res, key, declared_len, check_is_enough_memory_for)) {
                     return 0;
                   }
 
-                  int length = do_unserialize(s, s_len, res[key], curr_depth + 1, is_enough_memory_for);
+                  int length = do_unserialize(s, s_len, res[key], curr_depth + 1, check_is_enough_memory_for);
                   if (!length) {
                     return 0;
                   }
@@ -302,18 +296,18 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, size_t curr_d
               s += k + 2;
 
               if (s[str_len] == '"' && s[str_len + 1] == ';') {
-                if (!is_enough_memory_for_string(is_enough_memory_for, str_len)) {
+                if (!string::is_enough_memory_to_create(str_len, check_is_enough_memory_for)) {
                   return 0;
                 }
 
                 string key(s, str_len);
                 s += str_len + 2;
                 s_len -= str_len + 6 + k;
-                if (!convert_to_map_if_required(is_enough_memory_for, res, key, declared_len)) {
+                if (!convert_to_map_if_required(res, key, declared_len, check_is_enough_memory_for)) {
                   return 0;
                 }
 
-                int length = do_unserialize(s, s_len, res[key], curr_depth + 1, is_enough_memory_for);
+                int length = do_unserialize(s, s_len, res[key], curr_depth + 1, check_is_enough_memory_for);
                 if (!length) {
                   return 0;
                 }
@@ -357,10 +351,10 @@ mixed f$unserialize(const string& v) noexcept;
 mixed unserialize_raw(const char* v, int32_t v_len) noexcept;
 
 template<typename predicate>
-mixed unserialize_raw(const char* v, int32_t v_len, predicate&& is_enough_memory_for) noexcept {
+mixed unserialize_raw(const char* v, int32_t v_len, predicate&& check_is_enough_memory_for) noexcept {
   mixed result;
 
-  if (impl_::do_unserialize(v, v_len, result, 0, is_enough_memory_for) == v_len) {
+  if (impl_::do_unserialize(v, v_len, result, 0, check_is_enough_memory_for) == v_len) {
     return result;
   }
 

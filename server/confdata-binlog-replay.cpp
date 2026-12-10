@@ -739,21 +739,20 @@ private:
         return OperationStatus::no_update;
       }
 
-      // what is left to allocate after the value is decoded
-      const size_t bytes_to_keep_after_decoding = bytes_for_node_emplacement;
-      if (E.get_flags() != 0 && !decode_processing_value(E, bytes_to_keep_after_decoding)) {
+      const auto comparison{compare_with_previous_value(E, first_key_it->second, bytes_for_node_emplacement)};
+      if (comparison == value_comparison::not_enough_memory) {
         return OperationStatus::throttled_out;
       }
-      if (is_new_value(E, first_key_it->second)) {
-        if (!decode_processing_value(E, bytes_to_keep_after_decoding)) {
-          return OperationStatus::throttled_out;
-        }
-        // put the previous value to garbage and overwrite it with a new value
-        put_confdata_element_value_into_garbage(first_key_it->second);
-        first_key_it->second = processing_value_;
-        return OperationStatus::full_update;
+
+      if (comparison == value_comparison::same) {
+        return OperationStatus::ttl_update_only;
       }
-      return OperationStatus::ttl_update_only;
+
+      // put the previous value to garbage and overwrite it with a new value
+      put_confdata_element_value_into_garbage(first_key_it->second);
+      first_key_it->second = processing_value_;
+
+      return OperationStatus::full_update;
     }
 
     // here and below inner arrays appear (a.k.a. `array_for_second_key`)
@@ -800,37 +799,44 @@ private:
                                  "array_for_second_key copying on store")) {
       return OperationStatus::throttled_out;
     }
+
     // what is left to allocate after the value is decoded
-    const size_t bytes_to_keep_after_decoding = bytes_for_copying_array_for_second_key + bytes_for_node_emplacement;
-    // the value is always needed for a new key and for comparing with the previous one if it's serialized
-    if ((!prev_value || E.get_flags() != 0) && !decode_processing_value(E, bytes_to_keep_after_decoding)) {
-      return OperationStatus::throttled_out;
-    }
+    const size_t bytes_to_keep_after_decoding{bytes_for_copying_array_for_second_key + bytes_for_node_emplacement};
     if (!prev_value) {
+      if (!decode_processing_value(E, bytes_to_keep_after_decoding)) {
+        return OperationStatus::throttled_out;
+      }
+
       // move old element data to garbage; it will be a copy with RC detachment
       put_confdata_var_into_garbage(array_for_second_key, ConfdataGarbageDestroyWay::shallow_first);
       array_for_second_key.set_value(processing_key_.make_second_key_copy(), processing_value_);
       // array insertion will detach the array RC
       assert(array_for_second_key.get_reference_counter() == 1);
+      
       return OperationStatus::full_update;
     }
-    if (is_new_value(E, *prev_value)) {
-      if (!decode_processing_value(E, bytes_to_keep_after_decoding)) {
-        return OperationStatus::throttled_out;
-      }
-      // move old element data to garbage; it will be a copy with RC detachment
-      put_confdata_var_into_garbage(array_for_second_key, ConfdataGarbageDestroyWay::shallow_first);
-      array_for_second_key.mutate_if_shared();
-      auto second_key_it = array_for_second_key.find_no_mutate(processing_key_.get_second_key());
-      assert(second_key_it != array_for_second_key.end());
-      // array RC should be detached
-      assert(array_for_second_key.get_reference_counter() == 1);
-      // put the previous value to garbage and overwrite it with a new value
-      put_confdata_element_value_into_garbage(second_key_it.get_value());
-      second_key_it.get_value() = processing_value_;
-      return OperationStatus::full_update;
+
+    const auto comparison{compare_with_previous_value(E, *prev_value, bytes_to_keep_after_decoding)};
+    if (comparison == value_comparison::not_enough_memory) {
+      return OperationStatus::throttled_out;
     }
-    return OperationStatus::ttl_update_only;
+
+    if (comparison == value_comparison::same) {
+      return OperationStatus::ttl_update_only;
+    }
+
+    // move old element data to garbage; it will be a copy with RC detachment
+    put_confdata_var_into_garbage(array_for_second_key, ConfdataGarbageDestroyWay::shallow_first);
+    array_for_second_key.mutate_if_shared();
+    auto second_key_it = array_for_second_key.find_no_mutate(processing_key_.get_second_key());
+    assert(second_key_it != array_for_second_key.end());
+    // array RC should be detached
+    assert(array_for_second_key.get_reference_counter() == 1);
+    // put the previous value to garbage and overwrite it with a new value
+    put_confdata_element_value_into_garbage(second_key_it.get_value());
+    second_key_it.get_value() = processing_value_;
+
+    return OperationStatus::full_update;
   }
 
   void put_confdata_element_value_into_garbage(const mixed &element) noexcept {
@@ -956,37 +962,56 @@ private:
     return removed_key;
   }
 
+  enum class value_comparison {
+    same,
+    changed, // `processing_value_` holds the new value
+    not_enough_memory,
+  };
+
+  // Decodes the new value only if it's needed: always for a serialized one, only if it's changed for a plain string.
   template<class BASE, int OPERATION>
-  bool is_new_value(const lev_confdata_store_wrapper<BASE, OPERATION> &E, const mixed &prev_value) noexcept {
-    if (E.get_flags()) {
-      return !equals(processing_value_, prev_value);
+  value_comparison compare_with_previous_value(const lev_confdata_store_wrapper<BASE, OPERATION> &E, const mixed &prev_value,
+                                              size_t reserved_bytes) noexcept {
+    if (E.get_flags() == 0) {
+      // (E.get_flags() == 0) -> new value is a string
+      if (prev_value.is_string()) {
+        const auto &prev_str_value = prev_value.as_string();
+        if (vk::string_view{prev_str_value.c_str(), prev_str_value.size()} == E.get_value_as_string()) {
+          return value_comparison::same;
+        }
+      }
+
+      return decode_processing_value(E, reserved_bytes) ? value_comparison::changed : value_comparison::not_enough_memory;
     }
-    // (E.get_flags() == 0) -> new value is a string
-    if (!prev_value.is_string()) {
-      return true;
+
+    if (!decode_processing_value(E, reserved_bytes)) {
+      return value_comparison::not_enough_memory;
     }
-    const auto &prev_str_value = prev_value.as_string();
-    return vk::string_view{prev_str_value.c_str(), prev_str_value.size()} != E.get_value_as_string();
+
+    return equals(processing_value_, prev_value) ? value_comparison::same : value_comparison::changed;
   }
 
   // Decodes the value of `E` into `processing_value_` unless it's already there. Every allocation is checked against
-  // the pool, keeping `bytes_to_keep` untouched for what the operation allocates afterwards.
-  // Returns false if there is not enough memory; the replayer is switched to the OOM state then.
+  // the pool, keeping `reserved_bytes` untouched.
+  // Returns false if there is not enough memory.
   template<class BASE, int OPERATION>
-  bool decode_processing_value(const lev_confdata_store_wrapper<BASE, OPERATION> &E, size_t bytes_to_keep) noexcept {
+  bool decode_processing_value(const lev_confdata_store_wrapper<BASE, OPERATION> &E, size_t reserved_bytes) noexcept {
     if (!processing_value_.is_null()) {
       return true;
     }
-    bool not_enough_memory = false;
-    auto is_enough_memory_for = [this, bytes_to_keep, &not_enough_memory](size_t bytes) noexcept {
-      not_enough_memory = not_enough_memory || !check_has_enough_memory(bytes + bytes_to_keep, "decoding the value");
-      return !not_enough_memory;
-    };
-    processing_value_ = E.get_value_as_var(is_enough_memory_for);
-    if (not_enough_memory) {
-      processing_value_.clear();
+
+    bool memory_exhausted{false};
+    mixed value{E.get_value_as_var([this, reserved_bytes, &memory_exhausted](size_t bytes) noexcept {
+      memory_exhausted = memory_exhausted || !check_has_enough_memory(bytes + reserved_bytes, "decoding the value");
+      return !memory_exhausted;
+    })};
+    if (memory_exhausted) {
+      return false;
     }
-    return !not_enough_memory;
+
+    processing_value_ = std::move(value);
+
+    return true;
   }
 
   bool is_key_blacklisted(vk::string_view key) const noexcept {

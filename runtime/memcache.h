@@ -28,7 +28,7 @@ inline constexpr int64_t MEMCACHE_COMPRESSED = 1U << 1U;
 inline constexpr int64_t MEMCACHE_JSON_SERIALIZED = 1U << 4U;
 
 template<typename predicate>
-mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags, predicate&& is_enough_memory_for) {
+mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags, predicate&& check_is_enough_memory_for) {
   mixed result;
   if (flags & MEMCACHE_COMPRESSED) {
     flags ^= MEMCACHE_COMPRESSED;
@@ -39,11 +39,11 @@ mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags
 
   if (flags & MEMCACHE_SERIALIZED) {
     flags ^= MEMCACHE_SERIALIZED;
-    result = unserialize_raw(result_str, result_str_len, is_enough_memory_for);
+    result = unserialize_raw(result_str, result_str_len, check_is_enough_memory_for);
   } else if (flags & MEMCACHE_JSON_SERIALIZED) {
     flags ^= MEMCACHE_JSON_SERIALIZED;
     result = json_decode({result_str, static_cast<size_t>(result_str_len)}).value_or(mixed{});
-  } else if (result_str_len < string::max_size() && is_enough_memory_for(string::estimate_memory_usage(result_str_len) + 1)) {
+  } else if (string::is_enough_memory_to_create(result_str_len, std::forward<predicate>(check_is_enough_memory_for))) {
     result = string(result_str, result_str_len);
   }
 

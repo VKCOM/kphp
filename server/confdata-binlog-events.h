@@ -89,10 +89,10 @@ public:
   }
 
   template<typename predicate>
-  mixed get_value_as_var(predicate&& is_enough_memory_for) const noexcept {
+  mixed get_value_as_var(predicate&& check_is_enough_memory_for) const noexcept {
     const char *mem = BASE::data + BASE::key_len;
     const int size = BASE::data_len;
-    return size <= 0 ? mixed{string{}} : mc_get_value(mem, size, get_flags(), is_enough_memory_for);
+    return size <= 0 ? mixed{string{}} : mc_get_value(mem, size, get_flags(), std::forward<predicate>(check_is_enough_memory_for));
   }
 
   size_t get_data_size() const noexcept {
