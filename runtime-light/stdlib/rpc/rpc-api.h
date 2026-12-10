@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "runtime-common/core/runtime-core.h"
@@ -72,6 +73,40 @@ kphp::rpc::query_info typed_rpc_tl_query_one_impl(std::string_view actor, const 
                                                   bool collect_responses_extra_info, bool ignore_answer) noexcept;
 
 kphp::coro::task<class_instance<C$VK$TL$RpcResponse>> typed_rpc_tl_query_result_one_impl(int64_t query_id, const RpcErrorFactory& error_factory) noexcept;
+
+template<typename T, typename rpc_fetcher>
+requires std::is_same_v<kphp::coro::async_function_return_type_t<rpc_fetcher, int64_t>, T>
+kphp::coro::task<array<T>> fetch_responses(array<int64_t> query_ids, rpc_fetcher fetcher) noexcept {
+  static constexpr size_t MAX_QUERIES_FOR_SEQUENTIAL_FETCH{1};
+
+  array<T> res{query_ids.size()};
+  if (query_ids.count() <= MAX_QUERIES_FOR_SEQUENTIAL_FETCH) {
+    for (const auto& it : std::as_const(query_ids)) {
+      res.set_value(it.get_key(), co_await kphp::forks::id_managed(fetcher(it.get_value())));
+    }
+
+    co_return std::move(res);
+  }
+
+  static constexpr auto fetch_with_key{[](array<T>::key_type key, kphp::coro::task<T> task) noexcept -> kphp::coro::task<std::pair<mixed, T>> {
+    auto value{co_await std::move(task)};
+    co_return std::pair{std::move(key), std::move(value)};
+  }};
+
+  kphp::coro::await_set<std::pair<mixed, T>> await_set{};
+  for (const auto& it : std::as_const(query_ids)) {
+    res.set_value(it.get_key(), T{});
+    await_set.push(fetch_with_key(it.get_key(), fetcher(it.get_value())));
+  }
+
+  while (!await_set.empty()) {
+    auto fetch_res{co_await kphp::forks::id_managed(await_set.next())};
+    kphp::log::assertion(fetch_res.has_value());
+    res.set_value((*fetch_res).first, std::move((*fetch_res).second));
+  }
+
+  co_return std::move(res);
+}
 
 } // namespace detail
 
@@ -340,25 +375,7 @@ inline array<int64_t> f$rpc_send_requests(const string& actor, const array<mixed
 }
 
 inline kphp::coro::task<array<array<mixed>>> f$rpc_fetch_responses(array<int64_t> query_ids) noexcept {
-  static constexpr auto query_result_with_key{[](mixed key, auto query_result_task) noexcept -> kphp::coro::task<std::pair<mixed, array<mixed>>> {
-    auto value{co_await std::move(query_result_task)};
-    co_return std::pair{std::move(key), std::move(value)};
-  }};
-
-  kphp::coro::await_set<std::pair<mixed, array<mixed>>> await_set{};
-  array<array<mixed>> res{query_ids.size()};
-  for (const auto& it : std::as_const(query_ids)) {
-    res.set_value(it.get_key(), array<mixed>{});
-    await_set.push(query_result_with_key(it.get_key(), kphp::rpc::detail::rpc_tl_query_result_one_impl(it.get_value())));
-  }
-
-  while (!await_set.empty()) {
-    auto opt_entry{co_await kphp::forks::id_managed(await_set.next())};
-    kphp::log::assertion(opt_entry.has_value());
-    res.set_value((*opt_entry).first, std::move((*opt_entry).second));
-  }
-
-  co_return std::move(res);
+  co_return co_await kphp::rpc::detail::fetch_responses<array<mixed>>(std::move(query_ids), kphp::rpc::detail::rpc_tl_query_result_one_impl);
 }
 
 template<class T>
@@ -406,27 +423,11 @@ array<int64_t> f$rpc_send_typed_query_requests(const string& actor, const array<
 template<std::same_as<int64_t> query_id_type = int64_t, std::same_as<RpcResponseErrorFactory> error_factory_type = RpcResponseErrorFactory>
 requires std::default_initializable<error_factory_type>
 kphp::coro::task<array<class_instance<C$VK$TL$RpcResponse>>> f$rpc_fetch_typed_responses(array<query_id_type> query_ids) noexcept {
-  static constexpr auto query_result_with_key{
-      [](mixed key, auto query_result_task) noexcept -> kphp::coro::task<std::pair<mixed, class_instance<C$VK$TL$RpcResponse>>> {
-        auto value{co_await std::move(query_result_task)};
-        co_return std::pair{std::move(key), std::move(value)};
-      }};
-
+  // must outlive the tasks created below
   const error_factory_type error_factory{};
-  kphp::coro::await_set<std::pair<mixed, class_instance<C$VK$TL$RpcResponse>>> await_set{};
-  array<class_instance<C$VK$TL$RpcResponse>> res{query_ids.size()};
-  for (const auto& it : std::as_const(query_ids)) {
-    res.set_value(it.get_key(), class_instance<C$VK$TL$RpcResponse>{});
-    await_set.push(query_result_with_key(it.get_key(), kphp::rpc::detail::typed_rpc_tl_query_result_one_impl(it.get_value(), error_factory)));
-  }
-
-  while (!await_set.empty()) {
-    auto opt_entry{co_await kphp::forks::id_managed(await_set.next())};
-    kphp::log::assertion(opt_entry.has_value());
-    res.set_value((*opt_entry).first, std::move((*opt_entry).second));
-  }
-
-  co_return std::move(res);
+  co_return co_await kphp::rpc::detail::fetch_responses<class_instance<C$VK$TL$RpcResponse>>(std::move(query_ids), [&error_factory](int64_t query_id) noexcept {
+    return kphp::rpc::detail::typed_rpc_tl_query_result_one_impl(query_id, error_factory);
+  });
 }
 
 template<std::same_as<int64_t> query_id_t = int64_t, std::same_as<RpcResponseErrorFactory> error_factory_t = RpcResponseErrorFactory>
