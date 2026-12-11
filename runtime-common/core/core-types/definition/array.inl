@@ -767,7 +767,6 @@ void array<T>::mutate_if_map_needs_space() {
       return;
     }
 
-    // not shared (ref_cnt == 0)
     array_inner* new_array = array_inner::create(*new_int_size, false);
 
     for (array_bucket* it = p->begin(); it != p->end(); it = p->next(it)) {
@@ -862,7 +861,7 @@ std::optional<size_t> array<T>::memory_needed_for_map_growth() const noexcept {
 
 template<class T>
 std::optional<size_t> array<T>::memory_needed_for_converting_to_map() const noexcept {
-  int64_t new_int_size{size_to_convert_to_map()};
+  auto new_int_size{size_to_convert_to_map()};
   if (new_int_size > max_size()) {
     return std::nullopt;
   }

@@ -157,7 +157,6 @@ bool JsonEncoder::encode(const Optional<T>& opt, string_buffer& sb) noexcept {
 }
 
 void json_skip_blanks(const char* s, size_t& i) noexcept;
-// `i` points to the opening quote; returns {the index of the closing quote, the size of the unescaped string}
 
 struct json_string_bounds {
   int closing_quote_offset;
