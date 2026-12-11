@@ -145,7 +145,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
 
           if (k == j) {
             if constexpr (!vk::is_always_true_v<predicate>) {
-              if (unlikely(!string::is_enough_memory_to_create(j, check_is_enough_memory_for))) {
+              if (unlikely(static_cast<size_t>(j) >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(j)))) {
                 return 0;
               }
             }
@@ -181,7 +181,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
 
         if (s[len] == '"' && s[len + 1] == ';') {
           if constexpr (!vk::is_always_true_v<predicate>) {
-            if (unlikely(!string::is_enough_memory_to_create(len, check_is_enough_memory_for))) {
+            if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(len)))) {
               return 0;
             }
           }
@@ -262,7 +262,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
 
                 if (q == k) {
                   if constexpr (!vk::is_always_true_v<predicate>) {
-                    if (unlikely(!string::is_enough_memory_to_create(k, check_is_enough_memory_for))) {
+                    if (unlikely(static_cast<size_t>(k) >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(k)))) {
                       return 0;
                     }
                   }
@@ -307,7 +307,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
 
               if (s[str_len] == '"' && s[str_len + 1] == ';') {
                 if constexpr (!vk::is_always_true_v<predicate>) {
-                  if (unlikely(!string::is_enough_memory_to_create(str_len, check_is_enough_memory_for))) {
+                  if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(str_len)))) {
                     return 0;
                   }
                 }

@@ -56,7 +56,7 @@ auto decode_value(const tl::confdata::keyValuePair& event, predicate&& check_is_
     return json_decode(event.value.value, {}, check_is_enough_memory_for).value_or(mixed{});
   }
 
-  if (!string::is_enough_memory_to_create(event.value.value.size(), std::forward<predicate>(check_is_enough_memory_for))) [[unlikely]] {
+  if (event.value.value.size() >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(event.value.value.size()))) [[unlikely]] {
     return {};
   }
 

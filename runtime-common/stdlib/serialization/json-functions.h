@@ -158,16 +158,15 @@ bool JsonEncoder::encode(const Optional<T>& opt, string_buffer& sb) noexcept {
 
 void json_skip_blanks(const char* s, size_t& i) noexcept;
 // `i` points to the opening quote; returns {the index of the closing quote, the size of the unescaped string}
-std::optional<std::pair<int, int>> json_scan_string(std::string_view s, size_t i) noexcept;
-// `end` is the index of the closing quote, `value` must be created with the size of the unescaped string
-bool json_unescape_string(std::string_view s, size_t& i, int end, string& value) noexcept;
-// null, booleans and numbers
-bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept;
 
-template<typename predicate>
-bool json_is_enough_memory_for_insertion(std::optional<size_t> memory_needed, predicate& check_is_enough_memory_for) noexcept {
-  return memory_needed.has_value() && (*memory_needed == 0 || check_is_enough_memory_for(*memory_needed));
-}
+struct json_string_bounds {
+  int closing_quote_offset;
+  int unescaped_size;
+};
+
+std::optional<json_string_bounds> json_get_string_bounds(std::string_view s, size_t opening_quote_offset) noexcept;
+bool json_unescape_string(std::string_view s, size_t& i, int closing_quote_offset, string& value) noexcept;
+bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept;
 
 // TODO: recursion depth handling
 template<typename predicate>
@@ -179,13 +178,14 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
   json_skip_blanks(s.data(), i);
   switch (s[i]) {
   case '"': {
-    const auto string_bounds{json_scan_string(s, i)};
+    const auto string_bounds{json_get_string_bounds(s, i)};
     if (!string_bounds) {
       return false;
     }
+
     const auto [end, len]{*string_bounds};
     if constexpr (!vk::is_always_true_v<predicate>) {
-      if (unlikely(!string::is_enough_memory_to_create(len, check_is_enough_memory_for))) {
+      if (unlikely(len >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(len)))) {
         return false;
       }
     }
@@ -196,6 +196,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
     }
 
     new (&v) mixed(value);
+
     return true;
   }
   case '[': {
@@ -208,11 +209,14 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
         if (!do_json_decode(s, i, value, json_obj_magic_key, check_is_enough_memory_for)) {
           return false;
         }
+
         if constexpr (!vk::is_always_true_v<predicate>) {
-          if (unlikely(!json_is_enough_memory_for_insertion(res.memory_needed_for_push_back(), check_is_enough_memory_for))) {
+          const auto memory_needed = res.memory_needed_for_push_back();
+          if (unlikely(!memory_needed || !check_is_enough_memory_for(*memory_needed))) {
             return false;
           }
         }
+
         res.push_back(value);
         json_skip_blanks(s.data(), i);
       } while (s[i++] == ',');
@@ -225,6 +229,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
     }
 
     new (&v) mixed(res);
+
     return true;
   }
   case '{': {
@@ -237,19 +242,23 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
         if (!do_json_decode(s, i, key, json_obj_magic_key, check_is_enough_memory_for) || !key.is_string()) {
           return false;
         }
+
         json_skip_blanks(s.data(), i);
         if (s[i++] != ':') {
           return false;
         }
 
         if constexpr (!vk::is_always_true_v<predicate>) {
-          if (unlikely(!json_is_enough_memory_for_insertion(res.memory_needed_for_insert(key.as_string()), check_is_enough_memory_for))) {
+          const auto memory_needed = res.memory_needed_for_insert(key.as_string());
+          if (unlikely(!memory_needed || !check_is_enough_memory_for(*memory_needed))) {
             return false;
           }
         }
+
         if (!do_json_decode(s, i, res[key], json_obj_magic_key, check_is_enough_memory_for)) {
           return false;
         }
+
         json_skip_blanks(s.data(), i);
       } while (s[i++] == ',');
 
@@ -264,21 +273,25 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
     // to overcome it we add dummy key to php array that make array::is_vector() returning false, so we have difference
     if (!json_obj_magic_key.empty() && res.empty()) {
       if constexpr (!vk::is_always_true_v<predicate>) {
-        if (unlikely(!string::is_enough_memory_to_create(json_obj_magic_key.size(), check_is_enough_memory_for))) {
+        if (unlikely(json_obj_magic_key.size() >= string::max_size() ||
+                     !check_is_enough_memory_for(string::estimate_memory_usage(json_obj_magic_key.size())))) {
           return false;
         }
       }
 
       const string magic_key{json_obj_magic_key.data(), static_cast<string::size_type>(json_obj_magic_key.size())};
       if constexpr (!vk::is_always_true_v<predicate>) {
-        if (unlikely(!json_is_enough_memory_for_insertion(res.memory_needed_for_insert(magic_key), check_is_enough_memory_for))) {
+        const auto memory_needed = res.memory_needed_for_insert(magic_key);
+        if (unlikely(!memory_needed || !check_is_enough_memory_for(*memory_needed))) {
           return false;
         }
       }
+
       res[magic_key] = true;
     }
 
     new (&v) mixed(res);
+
     return true;
   }
   default:

@@ -43,7 +43,7 @@ mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags
   } else if (flags & MEMCACHE_JSON_SERIALIZED) {
     flags ^= MEMCACHE_JSON_SERIALIZED;
     result = json_decode({result_str, static_cast<size_t>(result_str_len)}, {}, check_is_enough_memory_for).value_or(mixed{});
-  } else if (string::is_enough_memory_to_create(result_str_len, std::forward<predicate>(check_is_enough_memory_for))) {
+  } else if (static_cast<size_t>(result_str_len) < string::max_size() && check_is_enough_memory_for(string::estimate_memory_usage(result_str_len))) {
     result = string(result_str, result_str_len);
   }
 

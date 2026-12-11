@@ -1059,7 +1059,7 @@ inline string::size_type string::estimate_memory_usage() const {
 }
 
 inline string::size_type string::estimate_memory_usage(size_t len) noexcept {
-  return static_cast<size_type>(sizeof(string_inner)) + string_inner::new_capacity(len, 0);
+  return static_cast<size_type>(sizeof(string_inner)) + string_inner::new_capacity(len, 0) + 1;
 }
 
 inline string string::make_const_string_on_memory(const char* str, size_type len, void* memory, size_t memory_size) {

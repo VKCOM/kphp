@@ -325,20 +325,23 @@ void json_skip_blanks(const char* s, size_t& i) noexcept {
   }
 }
 
-std::optional<std::pair<int, int>> json_scan_string(std::string_view s, size_t i) noexcept {
-  int j = i + 1;
+std::optional<json_string_bounds> json_get_string_bounds(std::string_view s, size_t opening_quote_offset) noexcept {
+  int j = opening_quote_offset + 1;
   int slashes = 0;
   while (j < s.size() && s[j] != '"') {
     if (s[j] == '\\') {
       slashes++;
       j++;
     }
+
     j++;
   }
+
   if (j >= s.size()) {
     return std::nullopt;
   }
-  return std::pair{j, j - static_cast<int>(i) - 1 - slashes};
+
+  return json_string_bounds{j, j - static_cast<int>(opening_quote_offset) - 1 - slashes};
 }
 
 bool json_unescape_string(std::string_view s, size_t& i, int end, string& value) noexcept {
@@ -429,6 +432,7 @@ bool json_unescape_string(std::string_view s, size_t& i, int end, string& value)
             value[l++] = static_cast<char>(0x80 + ((num >> 6) & 63));
             value[l] = static_cast<char>(0x80 + (num & 63));
           }
+
           break;
         }
         /* fallthrough */
@@ -440,8 +444,10 @@ bool json_unescape_string(std::string_view s, size_t& i, int end, string& value)
       value[l] = s[i++];
     }
   }
+
   value.shrink(l);
   i++;
+
   return true;
 }
 
@@ -452,6 +458,7 @@ bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept {
       i += 4;
       return true;
     }
+
     break;
   case 't':
     if (s[i + 1] == 'r' && s[i + 2] == 'u' && s[i + 3] == 'e') {
@@ -459,6 +466,7 @@ bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept {
       new (&v) mixed(true);
       return true;
     }
+
     break;
   case 'f':
     if (s[i + 1] == 'a' && s[i + 2] == 'l' && s[i + 3] == 's' && s[i + 4] == 'e') {
@@ -466,12 +474,14 @@ bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept {
       new (&v) mixed(false);
       return true;
     }
+
     break;
   default: {
     int j = i;
     while (s[j] == '-' || ('0' <= s[j] && s[j] <= '9') || s[j] == 'e' || s[j] == 'E' || s[j] == '+' || s[j] == '.') {
       j++;
     }
+
     if (j > i) {
       int64_t intval = 0;
       if (php_try_to_int(s.data() + i, j - i, &intval)) {
@@ -488,6 +498,7 @@ bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept {
         return true;
       }
     }
+
     break;
   }
   }

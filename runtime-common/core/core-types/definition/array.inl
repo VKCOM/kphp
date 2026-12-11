@@ -229,7 +229,7 @@ template<class T>
 size_t array<T>::array_inner::estimate_size(int64_t& new_int_size, bool is_vector) {
   new_int_size = std::max(new_int_size, int64_t{0});
 
-  if (new_int_size > MAX_HASHTABLE_SIZE) {
+  if (new_int_size > max_size()) {
     php_critical_error("max array size exceeded: int_size = %" PRIi64, new_int_size);
   }
 
@@ -688,8 +688,13 @@ bool array<T>::mutate_to_size_if_vector_shared(int64_t int_size) {
 
 template<class T>
 bool array<T>::mutate_if_map_shared(uint32_t mul) {
+  return mutate_to_size_if_map_shared(mul * int64_t{p->size} + 1);
+}
+
+template<class T>
+bool array<T>::mutate_to_size_if_map_shared(int64_t int_size) {
   if (p->ref_cnt > 0) {
-    array_inner* new_array = array_inner::create(p->size * mul + 1, false);
+    array_inner* new_array = array_inner::create(int_size, false);
 
     for (const array_bucket* it = p->begin(); it != p->end(); it = p->next(it)) {
       if (p->is_string_hash_entry(it)) {
@@ -701,19 +706,44 @@ bool array<T>::mutate_if_map_shared(uint32_t mul) {
 
     p->dispose();
     p = new_array;
+
     return true;
   }
+
   return false;
 }
 
 template<class T>
-void array<T>::mutate_if_vector_needs_space() {
-  if (mutate_if_vector_shared(2)) {
-    return;
+std::optional<int64_t> array<T>::size_to_grow_vector() const noexcept {
+  if (p->ref_cnt > 0) {
+    return 2 * int64_t{p->size};
   }
 
   if (p->size == p->buf_size) {
-    mutate_to_size(int64_t{p->buf_size} * 2);
+    return int64_t{p->buf_size} * 2;
+  }
+
+  return std::nullopt;
+}
+
+template<class T>
+std::optional<int64_t> array<T>::size_to_grow_map() const noexcept {
+  if (p->ref_cnt > 0 || p->size * 5 > 3 * p->buf_size) {
+    return int64_t{p->size} * 2 + 1;
+  }
+
+  return std::nullopt;
+}
+
+template<class T>
+int64_t array<T>::size_to_convert_to_map() const noexcept {
+  return int64_t{p->size} + 4;
+}
+
+template<class T>
+void array<T>::mutate_if_vector_needs_space() {
+  if (const auto new_int_size{size_to_grow_vector()}) {
+    mutate_to_size(*new_int_size);
   }
 }
 
@@ -722,7 +752,7 @@ void array<T>::mutate_to_size(int64_t int_size) {
   if (mutate_to_size_if_vector_shared(int_size)) {
     return;
   }
-  if (unlikely(int_size > array_inner::MAX_HASHTABLE_SIZE)) {
+  if (unlikely(int_size > max_size())) {
     php_critical_error("max array size exceeded: int_size = %" PRIi64, int_size);
   }
   const auto new_int_buff_size = static_cast<uint32_t>(int_size);
@@ -732,26 +762,23 @@ void array<T>::mutate_to_size(int64_t int_size) {
 
 template<class T>
 void array<T>::mutate_if_map_needs_space() {
-  if (mutate_if_map_shared(2)) {
+  const auto new_int_size{size_to_grow_map()};
+  if (!new_int_size || mutate_to_size_if_map_shared(*new_int_size)) {
     return;
   }
 
-  // not shared (ref_cnt == 0)
-  if (p->size * 5 > 3 * p->buf_size) {
-    int64_t new_int_size = p->size * 2 + 1;
-    array_inner* new_array = array_inner::create(new_int_size, false);
+  array_inner* new_array = array_inner::create(*new_int_size, false);
 
-    for (array_bucket* it = p->begin(); it != p->end(); it = p->next(it)) {
-      if (p->is_string_hash_entry(it)) {
-        new_array->emplace_string_key_map_value(overwrite_element::YES, it->int_key, std::move(it->string_key), std::move(it->value));
-      } else {
-        new_array->emplace_int_key_map_value(overwrite_element::YES, it->int_key, std::move(it->value));
-      }
+  for (array_bucket* it = p->begin(); it != p->end(); it = p->next(it)) {
+    if (p->is_string_hash_entry(it)) {
+      new_array->emplace_string_key_map_value(overwrite_element::YES, it->int_key, std::move(it->string_key), std::move(it->value));
+    } else {
+      new_array->emplace_int_key_map_value(overwrite_element::YES, it->int_key, std::move(it->value));
     }
-
-    p->dispose();
-    p = new_array;
   }
+
+  p->dispose();
+  p = new_array;
 }
 
 template<class T>
@@ -804,58 +831,63 @@ size_t array<T>::calculate_memory_for_copying() const noexcept {
 }
 
 template<class T>
-std::optional<size_t> array<T>::estimate_size_if_fits(int64_t new_int_size, bool is_vector) noexcept {
-  if (new_int_size > array_inner::MAX_HASHTABLE_SIZE) {
+std::optional<size_t> array<T>::memory_needed_for_vector_growth() const noexcept {
+  auto new_int_size{size_to_grow_vector()};
+  if (!new_int_size) {
+    return 0;
+  }
+
+  if (*new_int_size > max_size()) {
     return std::nullopt;
   }
-  return array_inner::estimate_size(new_int_size, is_vector);
+
+  return p->ref_cnt > 0 ? array_inner::estimate_size(*new_int_size, true) : array_inner::sizeof_vector(static_cast<uint32_t>(*new_int_size));
 }
 
-// see mutate_if_vector_needs_space
-template<class T>
-std::optional<size_t> array<T>::memory_needed_for_vector_growth() const noexcept {
-  if (p->ref_cnt > 0) {
-    return estimate_size_if_fits(2 * int64_t{p->size}, true);
-  }
-  if (p->size == p->buf_size) {
-    const int64_t new_int_size{int64_t{p->buf_size} * 2};
-    if (new_int_size > array_inner::MAX_HASHTABLE_SIZE) {
-      return std::nullopt;
-    }
-    return array_inner::sizeof_vector(static_cast<uint32_t>(new_int_size));
-  }
-  return 0;
-}
-
-// see mutate_if_map_needs_space
 template<class T>
 std::optional<size_t> array<T>::memory_needed_for_map_growth() const noexcept {
-  if (p->ref_cnt > 0 || p->size * 5 > 3 * p->buf_size) {
-    return estimate_size_if_fits(int64_t{p->size} * 2 + 1, false);
+  auto new_int_size{size_to_grow_map()};
+  if (!new_int_size) {
+    return 0;
   }
-  return 0;
+
+  if (*new_int_size > max_size()) {
+    return std::nullopt;
+  }
+
+  return array_inner::estimate_size(*new_int_size, false);
 }
 
-// see convert_to_map
 template<class T>
 std::optional<size_t> array<T>::memory_needed_for_converting_to_map() const noexcept {
-  return estimate_size_if_fits(int64_t{p->size} + 4, false);
+  int64_t new_int_size{size_to_convert_to_map()};
+  if (new_int_size > max_size()) {
+    return std::nullopt;
+  }
+
+  return array_inner::estimate_size(new_int_size, false);
 }
 
-// see operator[](int64_t) and emplace_value(int64_t)
 template<class T>
 std::optional<size_t> array<T>::memory_needed_for_int_key_insert(int64_t int_key) const noexcept {
   if (!is_vector()) {
     return memory_needed_for_map_growth();
   }
+
   if (!is_vector_compatible_key(int_key)) {
     return memory_needed_for_converting_to_map();
   }
+
   if (int_key == p->size) {
     return memory_needed_for_vector_growth();
   }
-  // overwriting an element: only a shared vector is copied (see mutate_if_vector_shared)
-  return p->ref_cnt > 0 ? estimate_size_if_fits(p->size, true) : std::optional<size_t>{0};
+
+  if (p->ref_cnt > 0) {
+    int64_t new_int_size{p->size};
+    return array_inner::estimate_size(new_int_size, true);
+  }
+
+  return 0;
 }
 
 template<class T>
@@ -863,13 +895,13 @@ std::optional<size_t> array<T>::memory_needed_for_push_back() const noexcept {
   return is_vector() ? memory_needed_for_vector_growth() : memory_needed_for_map_growth();
 }
 
-// see operator[](const string&) and emplace_value(const string&)
 template<class T>
 std::optional<size_t> array<T>::memory_needed_for_insert(const string& string_key) const noexcept {
   int64_t int_key{};
   if (string_key.try_to_int(&int_key)) {
     return memory_needed_for_int_key_insert(int_key);
   }
+
   return is_vector() ? memory_needed_for_converting_to_map() : memory_needed_for_map_growth();
 }
 
@@ -915,7 +947,7 @@ typename array<T>::iterator array<T>::end() {
 
 template<class T>
 void array<T>::convert_to_map() {
-  array_inner* new_array = array_inner::create(p->size + 4, false);
+  array_inner* new_array = array_inner::create(size_to_convert_to_map(), false);
 
   T* elements = reinterpret_cast<T*>(p->entries());
   const bool move_values = p->ref_cnt == 0;

@@ -192,14 +192,17 @@ private:
   inline bool mutate_to_size_if_vector_shared(int64_t int_size);
   inline void mutate_to_size(int64_t int_size);
   inline bool mutate_if_map_shared(uint32_t mul = 1);
+  inline bool mutate_to_size_if_map_shared(int64_t int_size);
   inline void mutate_if_vector_needs_space();
   inline void mutate_if_map_needs_space();
   inline void mutate_to_map_if_vector_or_map_need_space();
 
   inline void convert_to_map();
 
-  // memory_needed_for_* mirror mutate_* and convert_to_map: they must be kept in sync with them
-  inline static std::optional<size_t> estimate_size_if_fits(int64_t new_int_size, bool is_vector) noexcept;
+  inline std::optional<int64_t> size_to_grow_vector() const noexcept __attribute__((always_inline));
+  inline std::optional<int64_t> size_to_grow_map() const noexcept __attribute__((always_inline));
+  inline int64_t size_to_convert_to_map() const noexcept __attribute__((always_inline));
+
   inline std::optional<size_t> memory_needed_for_vector_growth() const noexcept;
   inline std::optional<size_t> memory_needed_for_map_growth() const noexcept;
   inline std::optional<size_t> memory_needed_for_converting_to_map() const noexcept;
