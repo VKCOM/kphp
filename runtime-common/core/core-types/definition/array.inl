@@ -762,23 +762,25 @@ void array<T>::mutate_to_size(int64_t int_size) {
 
 template<class T>
 void array<T>::mutate_if_map_needs_space() {
-  const auto new_int_size{size_to_grow_map()};
-  if (!new_int_size || mutate_to_size_if_map_shared(*new_int_size)) {
-    return;
-  }
-
-  array_inner* new_array = array_inner::create(*new_int_size, false);
-
-  for (array_bucket* it = p->begin(); it != p->end(); it = p->next(it)) {
-    if (p->is_string_hash_entry(it)) {
-      new_array->emplace_string_key_map_value(overwrite_element::YES, it->int_key, std::move(it->string_key), std::move(it->value));
-    } else {
-      new_array->emplace_int_key_map_value(overwrite_element::YES, it->int_key, std::move(it->value));
+  if (const auto new_int_size{size_to_grow_map()}) {
+    if (mutate_to_size_if_map_shared(*new_int_size)) {
+      return;
     }
-  }
 
-  p->dispose();
-  p = new_array;
+    // not shared (ref_cnt == 0)
+    array_inner* new_array = array_inner::create(*new_int_size, false);
+
+    for (array_bucket* it = p->begin(); it != p->end(); it = p->next(it)) {
+      if (p->is_string_hash_entry(it)) {
+        new_array->emplace_string_key_map_value(overwrite_element::YES, it->int_key, std::move(it->string_key), std::move(it->value));
+      } else {
+        new_array->emplace_int_key_map_value(overwrite_element::YES, it->int_key, std::move(it->value));
+      }
+    }
+
+    p->dispose();
+    p = new_array;
+  }
 }
 
 template<class T>

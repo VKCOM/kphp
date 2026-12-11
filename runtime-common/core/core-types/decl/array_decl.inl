@@ -276,6 +276,7 @@ public:
     return p->is_vector_internal_or_last_index(int_key);
   }
 
+  // shows if an element with this key can be stored in a vector without converting it into a map
   bool is_vector_compatible_key(const string& string_key) const noexcept {
     int64_t int_key{};
     return string_key.try_to_int(&int_key) && is_vector_compatible_key(int_key);
@@ -466,8 +467,6 @@ public:
   size_t estimate_memory_usage() const noexcept;
   size_t calculate_memory_for_copying() const noexcept;
 
-  // How many bytes the next push_back() / insertion by the key (operator[], emplace_value) allocates: 0 if there is enough room.
-  // std::nullopt means the array can't grow any more (the allocation would exceed max_size()).
   std::optional<size_t> memory_needed_for_push_back() const noexcept;
   std::optional<size_t> memory_needed_for_insert(const string& string_key) const noexcept;
 
