@@ -298,13 +298,11 @@ public:
    * applies the resulting value to every denormalized representation of `key`.
    * The factory must call the `memory_check` before each allocation it makes; if the check ever refuses,
    * the factory's result is discarded and nothing is applied.
-   * `encoded_value_size` supplies the legacy 10x decoding memory estimate.
    * On memory failure, this editor must be cancelled; earlier changes are unpublished.
    */
   template<typename value_factory_type>
   requires std::is_nothrow_invocable_r_v<mixed, value_factory_type, memory_check>
-  [[nodiscard]] auto upsert(std::string_view key, size_t encoded_value_size,
-                            value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error>;
+  [[nodiscard]] auto upsert(std::string_view key, value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error>;
   /** Applies one deletion to every denormalized representation of `key`. */
   [[nodiscard]] auto erase(std::string_view key) noexcept -> std::expected<bool, mutation_error>;
   auto changed() const noexcept -> bool;
@@ -316,18 +314,8 @@ public:
 
 template<typename value_factory_type>
 requires std::is_nothrow_invocable_r_v<mixed, value_factory_type, storage::editor::memory_check>
-auto storage::editor::upsert(std::string_view key, size_t encoded_value_size,
-                             value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error> {
+auto storage::editor::upsert(std::string_view key, value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error> {
   kphp::log::assertion(m_owner != nullptr);
-  // Match legacy confdata's heuristic decoding allowance. Include a string
-  // header so small raw values also fit, and reject arithmetic overflow.
-  constexpr size_t decoding_factor{10};
-  const auto value_bytes{encoded_value_size > std::numeric_limits<size_t>::max() / decoding_factor ? std::numeric_limits<size_t>::max()
-                                                                                                   : encoded_value_size * decoding_factor};
-  if (!check_has_enough_memory({value_bytes, string::estimate_memory_usage(0)})) [[unlikely]] {
-    return std::unexpected{mutation_error::not_enough_memory};
-  }
-
   bool changed{};
   m_owner->with_storage_allocator([this, key, &value_factory, &changed] noexcept {
     const mixed value{std::invoke(std::forward<value_factory_type>(value_factory), memory_check{*this})};

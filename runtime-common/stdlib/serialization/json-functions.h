@@ -8,6 +8,7 @@
 #include <optional>
 #include <string_view>
 
+#include "common/functional/always-true.h"
 #include "common/mixin/not_copyable.h"
 #include "runtime-common/core/runtime-core.h"
 
@@ -155,6 +156,136 @@ bool JsonEncoder::encode(const Optional<T>& opt, string_buffer& sb) noexcept {
   __builtin_unreachable();
 }
 
+void json_skip_blanks(const char* s, size_t& i) noexcept;
+// `i` points to the opening quote; returns {the index of the closing quote, the size of the unescaped string}
+std::optional<std::pair<int, int>> json_scan_string(std::string_view s, size_t i) noexcept;
+// `end` is the index of the closing quote, `value` must be created with the size of the unescaped string
+bool json_unescape_string(std::string_view s, size_t& i, int end, string& value) noexcept;
+// null, booleans and numbers
+bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept;
+
+template<typename predicate>
+bool json_is_enough_memory_for_insertion(std::optional<size_t> memory_needed, predicate& check_is_enough_memory_for) noexcept {
+  return memory_needed.has_value() && (*memory_needed == 0 || check_is_enough_memory_for(*memory_needed));
+}
+
+// TODO: recursion depth handling
+template<typename predicate>
+bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view json_obj_magic_key, predicate& check_is_enough_memory_for) noexcept {
+  if (!v.is_null()) {
+    v.destroy();
+  }
+
+  json_skip_blanks(s.data(), i);
+  switch (s[i]) {
+  case '"': {
+    const auto string_bounds{json_scan_string(s, i)};
+    if (!string_bounds) {
+      return false;
+    }
+    const auto [end, len]{*string_bounds};
+    if constexpr (!vk::is_always_true_v<predicate>) {
+      if (unlikely(!string::is_enough_memory_to_create(len, check_is_enough_memory_for))) {
+        return false;
+      }
+    }
+
+    string value(len, false);
+    if (!json_unescape_string(s, i, end, value)) {
+      return false;
+    }
+
+    new (&v) mixed(value);
+    return true;
+  }
+  case '[': {
+    array<mixed> res;
+    i++;
+    json_skip_blanks(s.data(), i);
+    if (s[i] != ']') {
+      do {
+        mixed value;
+        if (!do_json_decode(s, i, value, json_obj_magic_key, check_is_enough_memory_for)) {
+          return false;
+        }
+        if constexpr (!vk::is_always_true_v<predicate>) {
+          if (unlikely(!json_is_enough_memory_for_insertion(res.memory_needed_for_push_back(), check_is_enough_memory_for))) {
+            return false;
+          }
+        }
+        res.push_back(value);
+        json_skip_blanks(s.data(), i);
+      } while (s[i++] == ',');
+
+      if (s[i - 1] != ']') {
+        return false;
+      }
+    } else {
+      i++;
+    }
+
+    new (&v) mixed(res);
+    return true;
+  }
+  case '{': {
+    array<mixed> res;
+    i++;
+    json_skip_blanks(s.data(), i);
+    if (s[i] != '}') {
+      do {
+        mixed key;
+        if (!do_json_decode(s, i, key, json_obj_magic_key, check_is_enough_memory_for) || !key.is_string()) {
+          return false;
+        }
+        json_skip_blanks(s.data(), i);
+        if (s[i++] != ':') {
+          return false;
+        }
+
+        if constexpr (!vk::is_always_true_v<predicate>) {
+          if (unlikely(!json_is_enough_memory_for_insertion(res.memory_needed_for_insert(key.as_string()), check_is_enough_memory_for))) {
+            return false;
+          }
+        }
+        if (!do_json_decode(s, i, res[key], json_obj_magic_key, check_is_enough_memory_for)) {
+          return false;
+        }
+        json_skip_blanks(s.data(), i);
+      } while (s[i++] == ',');
+
+      if (s[i - 1] != '}') {
+        return false;
+      }
+    } else {
+      i++;
+    }
+
+    // it's impossible to distinguish whether empty php array was an json array or json object;
+    // to overcome it we add dummy key to php array that make array::is_vector() returning false, so we have difference
+    if (!json_obj_magic_key.empty() && res.empty()) {
+      if constexpr (!vk::is_always_true_v<predicate>) {
+        if (unlikely(!string::is_enough_memory_to_create(json_obj_magic_key.size(), check_is_enough_memory_for))) {
+          return false;
+        }
+      }
+
+      const string magic_key{json_obj_magic_key.data(), static_cast<string::size_type>(json_obj_magic_key.size())};
+      if constexpr (!vk::is_always_true_v<predicate>) {
+        if (unlikely(!json_is_enough_memory_for_insertion(res.memory_needed_for_insert(magic_key), check_is_enough_memory_for))) {
+          return false;
+        }
+      }
+      res[magic_key] = true;
+    }
+
+    new (&v) mixed(res);
+    return true;
+  }
+  default:
+    return json_decode_scalar(s, i, v);
+  }
+}
+
 } // namespace impl_
 
 template<class T>
@@ -174,6 +305,20 @@ Optional<string> f$json_encode(const T& v, int64_t options = 0, bool simple_enco
 template<class T>
 inline Optional<string> f$vk_json_encode(const T& v) noexcept {
   return f$json_encode(v, 0, true);
+}
+
+template<typename predicate>
+std::optional<mixed> json_decode(std::string_view v, std::string_view json_obj_magic_key, predicate&& check_is_enough_memory_for) noexcept {
+  mixed result{};
+  size_t i{};
+  if (impl_::do_json_decode(v, i, result, json_obj_magic_key, check_is_enough_memory_for)) {
+    impl_::json_skip_blanks(v.data(), i);
+    if (i == v.size()) {
+      return result;
+    }
+  }
+
+  return {};
 }
 
 std::optional<mixed> json_decode(std::string_view v, std::string_view json_obj_magic_key = {}) noexcept;

@@ -715,10 +715,7 @@ private:
 
     size_t bytes_for_node_emplacement = confdata_sample_storage::allocator_type::max_value_type_size();
     size_t bytes_for_keys_copying = processing_key_.get_first_key().estimate_memory_usage() +  processing_key_.get_second_key().estimate_memory_usage();
-    size_t bytes_for_value_creating = 2 * 5 * E.get_data_size(); // 5 is just an approximate upper bound for zlib decoding factor
-                                                                 // by according to https://www.zlib.net/zlib_tech.html
-                                                                 // And twice larger just in case
-    size_t need_bytes_upper_bound_without_arrays_for_second_keys = bytes_for_node_emplacement + bytes_for_keys_copying + bytes_for_value_creating;
+    size_t need_bytes_upper_bound_without_arrays_for_second_keys = bytes_for_node_emplacement + bytes_for_keys_copying;
     if (!check_has_enough_memory(need_bytes_upper_bound_without_arrays_for_second_keys, "for storing single entry")) {
       return OperationStatus::throttled_out;
     }

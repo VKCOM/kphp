@@ -74,7 +74,7 @@ void impl_::PhpSerializer::serialize(const mixed& v) noexcept {
 }
 
 mixed unserialize_raw(const char* v, int32_t v_len) noexcept {
-  return unserialize_raw(v, v_len, [](size_t /*bytes*/) noexcept { return true; });
+  return unserialize_raw(v, v_len, vk::always_true{});
 }
 
 mixed f$unserialize(const string& v) noexcept {

@@ -53,7 +53,7 @@ auto decode_value(const tl::confdata::keyValuePair& event, predicate&& check_is_
   if (event.is_php_serialized.value) {
     return unserialize_raw(event.value.value.data(), static_cast<string::size_type>(event.value.value.size()), check_is_enough_memory_for);
   } else if (event.is_json_serialized.value) {
-    return json_decode(event.value.value).value_or(mixed{});
+    return json_decode(event.value.value, {}, check_is_enough_memory_for).value_or(mixed{});
   }
 
   if (!string::is_enough_memory_to_create(event.value.value.size(), std::forward<predicate>(check_is_enough_memory_for))) [[unlikely]] {
@@ -512,7 +512,7 @@ auto InstanceState::apply_events(kphp::confdata::storage& storage, kphp::confdat
     const auto decode{[&event](kphp::confdata::storage::editor::memory_check check) noexcept { return decode_value(event.inner, check); }};
     const auto applied{event.inner.value.value.empty()
                            ? (++m_delete_events_count, editor.erase(event.inner.key.value))
-                           : (++m_update_events_count, editor.upsert(event.inner.key.value, event.inner.value.value.size(), decode))};
+                           : (++m_update_events_count, editor.upsert(event.inner.key.value, decode))};
     if (!applied) [[unlikely]] {
       const auto usage{storage.memory_usage()};
       kphp::log::warning("not enough confdata shared memory to apply event: key -> {}, used -> {}, threshold -> {}, capacity -> {}", event.inner.key.value,

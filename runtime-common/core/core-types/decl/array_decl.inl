@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "runtime-common/core/core-types/decl/array_iterator.h"
 #include "runtime-common/core/include.h"
 
@@ -195,6 +197,13 @@ private:
   inline void mutate_to_map_if_vector_or_map_need_space();
 
   inline void convert_to_map();
+
+  // memory_needed_for_* mirror mutate_* and convert_to_map: they must be kept in sync with them
+  inline static std::optional<size_t> estimate_size_if_fits(int64_t new_int_size, bool is_vector) noexcept;
+  inline std::optional<size_t> memory_needed_for_vector_growth() const noexcept;
+  inline std::optional<size_t> memory_needed_for_map_growth() const noexcept;
+  inline std::optional<size_t> memory_needed_for_converting_to_map() const noexcept;
+  inline std::optional<size_t> memory_needed_for_int_key_insert(int64_t int_key) const noexcept;
 
   template<class T1>
   inline void copy_from(const array<T1>& other);
@@ -453,6 +462,11 @@ public:
 
   size_t estimate_memory_usage() const noexcept;
   size_t calculate_memory_for_copying() const noexcept;
+
+  // How many bytes the next push_back() / insertion by the key (operator[], emplace_value) allocates: 0 if there is enough room.
+  // std::nullopt means the array can't grow any more (the allocation would exceed max_size()).
+  std::optional<size_t> memory_needed_for_push_back() const noexcept;
+  std::optional<size_t> memory_needed_for_insert(const string& string_key) const noexcept;
 
   template<typename U>
   static array<T> convert_from(const array<U>&);

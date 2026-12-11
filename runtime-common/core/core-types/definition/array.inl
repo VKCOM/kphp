@@ -804,6 +804,76 @@ size_t array<T>::calculate_memory_for_copying() const noexcept {
 }
 
 template<class T>
+std::optional<size_t> array<T>::estimate_size_if_fits(int64_t new_int_size, bool is_vector) noexcept {
+  if (new_int_size > array_inner::MAX_HASHTABLE_SIZE) {
+    return std::nullopt;
+  }
+  return array_inner::estimate_size(new_int_size, is_vector);
+}
+
+// see mutate_if_vector_needs_space
+template<class T>
+std::optional<size_t> array<T>::memory_needed_for_vector_growth() const noexcept {
+  if (p->ref_cnt > 0) {
+    return estimate_size_if_fits(2 * int64_t{p->size}, true);
+  }
+  if (p->size == p->buf_size) {
+    const int64_t new_int_size{int64_t{p->buf_size} * 2};
+    if (new_int_size > array_inner::MAX_HASHTABLE_SIZE) {
+      return std::nullopt;
+    }
+    return array_inner::sizeof_vector(static_cast<uint32_t>(new_int_size));
+  }
+  return 0;
+}
+
+// see mutate_if_map_needs_space
+template<class T>
+std::optional<size_t> array<T>::memory_needed_for_map_growth() const noexcept {
+  if (p->ref_cnt > 0 || p->size * 5 > 3 * p->buf_size) {
+    return estimate_size_if_fits(int64_t{p->size} * 2 + 1, false);
+  }
+  return 0;
+}
+
+// see convert_to_map
+template<class T>
+std::optional<size_t> array<T>::memory_needed_for_converting_to_map() const noexcept {
+  return estimate_size_if_fits(int64_t{p->size} + 4, false);
+}
+
+// see operator[](int64_t) and emplace_value(int64_t)
+template<class T>
+std::optional<size_t> array<T>::memory_needed_for_int_key_insert(int64_t int_key) const noexcept {
+  if (!is_vector()) {
+    return memory_needed_for_map_growth();
+  }
+  if (!is_vector_compatible_key(int_key)) {
+    return memory_needed_for_converting_to_map();
+  }
+  if (int_key == p->size) {
+    return memory_needed_for_vector_growth();
+  }
+  // overwriting an element: only a shared vector is copied (see mutate_if_vector_shared)
+  return p->ref_cnt > 0 ? estimate_size_if_fits(p->size, true) : std::optional<size_t>{0};
+}
+
+template<class T>
+std::optional<size_t> array<T>::memory_needed_for_push_back() const noexcept {
+  return is_vector() ? memory_needed_for_vector_growth() : memory_needed_for_map_growth();
+}
+
+// see operator[](const string&) and emplace_value(const string&)
+template<class T>
+std::optional<size_t> array<T>::memory_needed_for_insert(const string& string_key) const noexcept {
+  int64_t int_key{};
+  if (string_key.try_to_int(&int_key)) {
+    return memory_needed_for_int_key_insert(int_key);
+  }
+  return is_vector() ? memory_needed_for_converting_to_map() : memory_needed_for_map_growth();
+}
+
+template<class T>
 typename array<T>::const_iterator array<T>::cbegin() const {
   return const_iterator::make_begin(*this);
 }

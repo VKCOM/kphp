@@ -319,22 +319,133 @@ bool JsonEncoder::encode(const mixed& v, string_buffer& sb) noexcept {
   __builtin_unreachable();
 }
 
-} // namespace impl_
-
-namespace {
-
 void json_skip_blanks(const char* s, size_t& i) noexcept {
   while (vk::any_of_equal(s[i], ' ', '\t', '\r', '\n')) {
     i++;
   }
 }
 
-// TODO: recursion depth handling
-bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view json_obj_magic_key) noexcept {
-  if (!v.is_null()) {
-    v.destroy();
+std::optional<std::pair<int, int>> json_scan_string(std::string_view s, size_t i) noexcept {
+  int j = i + 1;
+  int slashes = 0;
+  while (j < s.size() && s[j] != '"') {
+    if (s[j] == '\\') {
+      slashes++;
+      j++;
+    }
+    j++;
   }
-  json_skip_blanks(s.data(), i);
+  if (j >= s.size()) {
+    return std::nullopt;
+  }
+  return std::pair{j, j - static_cast<int>(i) - 1 - slashes};
+}
+
+bool json_unescape_string(std::string_view s, size_t& i, int end, string& value) noexcept {
+  const int j{end};
+  const int len{static_cast<int>(value.size())};
+
+  i++;
+  int l;
+  for (l = 0; l < len && i < j; l++) {
+    char c = s[i];
+    if (c == '\\') {
+      i++;
+      switch (s[i]) {
+      case '"':
+      case '\\':
+      case '/':
+        value[l] = s[i];
+        break;
+      case 'b':
+        value[l] = '\b';
+        break;
+      case 'f':
+        value[l] = '\f';
+        break;
+      case 'n':
+        value[l] = '\n';
+        break;
+      case 'r':
+        value[l] = '\r';
+        break;
+      case 't':
+        value[l] = '\t';
+        break;
+      case 'u':
+        if (isxdigit(s[i + 1]) && isxdigit(s[i + 2]) && isxdigit(s[i + 3]) && isxdigit(s[i + 4])) {
+          int num = 0;
+          for (int t = 0; t < 4; t++) {
+            char c = s[++i];
+            if ('0' <= c && c <= '9') {
+              num = num * 16 + c - '0';
+            } else {
+              c |= 0x20;
+              if ('a' <= c && c <= 'f') {
+                num = num * 16 + c - 'a' + 10;
+              }
+            }
+          }
+
+          if (0xD7FF < num && num < 0xE000) {
+            if (s[i + 1] == '\\' && s[i + 2] == 'u' && isxdigit(s[i + 3]) && isxdigit(s[i + 4]) && isxdigit(s[i + 5]) && isxdigit(s[i + 6])) {
+              i += 2;
+              int u = 0;
+              for (int t = 0; t < 4; t++) {
+                char c = s[++i];
+                if ('0' <= c && c <= '9') {
+                  u = u * 16 + c - '0';
+                } else {
+                  c |= 0x20;
+                  if ('a' <= c && c <= 'f') {
+                    u = u * 16 + c - 'a' + 10;
+                  }
+                }
+              }
+
+              if (0xD7FF < u && u < 0xE000) {
+                num = (((num & 0x3FF) << 10) | (u & 0x3FF)) + 0x10000;
+              } else {
+                i -= 6;
+                return false;
+              }
+            } else {
+              return false;
+            }
+          }
+
+          if (num < 128) {
+            value[l] = static_cast<char>(num);
+          } else if (num < 0x800) {
+            value[l++] = static_cast<char>(0xc0 + (num >> 6));
+            value[l] = static_cast<char>(0x80 + (num & 63));
+          } else if (num < 0xffff) {
+            value[l++] = static_cast<char>(0xe0 + (num >> 12));
+            value[l++] = static_cast<char>(0x80 + ((num >> 6) & 63));
+            value[l] = static_cast<char>(0x80 + (num & 63));
+          } else {
+            value[l++] = static_cast<char>(0xf0 + (num >> 18));
+            value[l++] = static_cast<char>(0x80 + ((num >> 12) & 63));
+            value[l++] = static_cast<char>(0x80 + ((num >> 6) & 63));
+            value[l] = static_cast<char>(0x80 + (num & 63));
+          }
+          break;
+        }
+        /* fallthrough */
+      default:
+        return false;
+      }
+      i++;
+    } else {
+      value[l] = s[i++];
+    }
+  }
+  value.shrink(l);
+  i++;
+  return true;
+}
+
+bool json_decode_scalar(std::string_view s, size_t& i, mixed& v) noexcept {
   switch (s[i]) {
   case 'n':
     if (s[i + 1] == 'u' && s[i + 2] == 'l' && s[i + 3] == 'l') {
@@ -356,185 +467,6 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
       return true;
     }
     break;
-  case '"': {
-    int j = i + 1;
-    int slashes = 0;
-    while (j < s.size() && s[j] != '"') {
-      if (s[j] == '\\') {
-        slashes++;
-        j++;
-      }
-      j++;
-    }
-    if (j < s.size()) {
-      int len = j - i - 1 - slashes;
-
-      string value(len, false);
-
-      i++;
-      int l;
-      for (l = 0; l < len && i < j; l++) {
-        char c = s[i];
-        if (c == '\\') {
-          i++;
-          switch (s[i]) {
-          case '"':
-          case '\\':
-          case '/':
-            value[l] = s[i];
-            break;
-          case 'b':
-            value[l] = '\b';
-            break;
-          case 'f':
-            value[l] = '\f';
-            break;
-          case 'n':
-            value[l] = '\n';
-            break;
-          case 'r':
-            value[l] = '\r';
-            break;
-          case 't':
-            value[l] = '\t';
-            break;
-          case 'u':
-            if (isxdigit(s[i + 1]) && isxdigit(s[i + 2]) && isxdigit(s[i + 3]) && isxdigit(s[i + 4])) {
-              int num = 0;
-              for (int t = 0; t < 4; t++) {
-                char c = s[++i];
-                if ('0' <= c && c <= '9') {
-                  num = num * 16 + c - '0';
-                } else {
-                  c |= 0x20;
-                  if ('a' <= c && c <= 'f') {
-                    num = num * 16 + c - 'a' + 10;
-                  }
-                }
-              }
-
-              if (0xD7FF < num && num < 0xE000) {
-                if (s[i + 1] == '\\' && s[i + 2] == 'u' && isxdigit(s[i + 3]) && isxdigit(s[i + 4]) && isxdigit(s[i + 5]) && isxdigit(s[i + 6])) {
-                  i += 2;
-                  int u = 0;
-                  for (int t = 0; t < 4; t++) {
-                    char c = s[++i];
-                    if ('0' <= c && c <= '9') {
-                      u = u * 16 + c - '0';
-                    } else {
-                      c |= 0x20;
-                      if ('a' <= c && c <= 'f') {
-                        u = u * 16 + c - 'a' + 10;
-                      }
-                    }
-                  }
-
-                  if (0xD7FF < u && u < 0xE000) {
-                    num = (((num & 0x3FF) << 10) | (u & 0x3FF)) + 0x10000;
-                  } else {
-                    i -= 6;
-                    return false;
-                  }
-                } else {
-                  return false;
-                }
-              }
-
-              if (num < 128) {
-                value[l] = static_cast<char>(num);
-              } else if (num < 0x800) {
-                value[l++] = static_cast<char>(0xc0 + (num >> 6));
-                value[l] = static_cast<char>(0x80 + (num & 63));
-              } else if (num < 0xffff) {
-                value[l++] = static_cast<char>(0xe0 + (num >> 12));
-                value[l++] = static_cast<char>(0x80 + ((num >> 6) & 63));
-                value[l] = static_cast<char>(0x80 + (num & 63));
-              } else {
-                value[l++] = static_cast<char>(0xf0 + (num >> 18));
-                value[l++] = static_cast<char>(0x80 + ((num >> 12) & 63));
-                value[l++] = static_cast<char>(0x80 + ((num >> 6) & 63));
-                value[l] = static_cast<char>(0x80 + (num & 63));
-              }
-              break;
-            }
-            /* fallthrough */
-          default:
-            return false;
-          }
-          i++;
-        } else {
-          value[l] = s[i++];
-        }
-      }
-      value.shrink(l);
-
-      new (&v) mixed(value);
-      i++;
-      return true;
-    }
-    break;
-  }
-  case '[': {
-    array<mixed> res;
-    i++;
-    json_skip_blanks(s.data(), i);
-    if (s[i] != ']') {
-      do {
-        mixed value;
-        if (!do_json_decode(s, i, value, json_obj_magic_key)) {
-          return false;
-        }
-        res.push_back(value);
-        json_skip_blanks(s.data(), i);
-      } while (s[i++] == ',');
-
-      if (s[i - 1] != ']') {
-        return false;
-      }
-    } else {
-      i++;
-    }
-
-    new (&v) mixed(res);
-    return true;
-  }
-  case '{': {
-    array<mixed> res;
-    i++;
-    json_skip_blanks(s.data(), i);
-    if (s[i] != '}') {
-      do {
-        mixed key;
-        if (!do_json_decode(s, i, key, json_obj_magic_key) || !key.is_string()) {
-          return false;
-        }
-        json_skip_blanks(s.data(), i);
-        if (s[i++] != ':') {
-          return false;
-        }
-
-        if (!do_json_decode(s, i, res[key], json_obj_magic_key)) {
-          return false;
-        }
-        json_skip_blanks(s.data(), i);
-      } while (s[i++] == ',');
-
-      if (s[i - 1] != '}') {
-        return false;
-      }
-    } else {
-      i++;
-    }
-
-    // it's impossible to distinguish whether empty php array was an json array or json object;
-    // to overcome it we add dummy key to php array that make array::is_vector() returning false, so we have difference
-    if (!json_obj_magic_key.empty() && res.empty()) {
-      res[string{json_obj_magic_key.data(), static_cast<string::size_type>(json_obj_magic_key.size())}] = true;
-    }
-
-    new (&v) mixed(res);
-    return true;
-  }
   default: {
     int j = i;
     while (s[j] == '-' || ('0' <= s[j] && s[j] <= '9') || s[j] == 'e' || s[j] == 'E' || s[j] == '+' || s[j] == '.') {
@@ -563,18 +495,10 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
   return false;
 }
 
-} // namespace
+} // namespace impl_
 
 std::optional<mixed> json_decode(std::string_view v, std::string_view json_obj_magic_key) noexcept {
-  mixed result{};
-  size_t i{};
-  if (do_json_decode(v, i, result, json_obj_magic_key)) {
-    json_skip_blanks(v.data(), i);
-    if (i == v.size()) {
-      return result;
-    }
-  }
-  return {};
+  return json_decode(v, json_obj_magic_key, vk::always_true{});
 }
 
 mixed f$json_decode(const string& v, bool assoc) noexcept {

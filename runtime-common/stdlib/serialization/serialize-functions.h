@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "common/functional/always-true.h"
 #include "common/mixin/not_copyable.h"
 #include "runtime-common/core/runtime-core.h"
 
@@ -71,8 +72,10 @@ bool convert_to_map_if_required(array<mixed>& res, const key_type& key, int64_t 
     return true;
   }
 
-  if (!check_is_enough_memory_for(array<mixed>::estimate_size(declared_len, false))) {
-    return false;
+  if constexpr (!vk::is_always_true_v<predicate>) {
+    if (unlikely(!check_is_enough_memory_for(array<mixed>::estimate_size(declared_len, false)))) {
+      return false;
+    }
   }
 
   array<mixed> map{array_size{declared_len, false}};
@@ -141,8 +144,10 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
           }
 
           if (k == j) {
-            if (!string::is_enough_memory_to_create(j, check_is_enough_memory_for)) {
-              return 0;
+            if constexpr (!vk::is_always_true_v<predicate>) {
+              if (unlikely(!string::is_enough_memory_to_create(j, check_is_enough_memory_for))) {
+                return 0;
+              }
             }
 
             out_var_value = mixed(s, j);
@@ -175,8 +180,10 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
         s += j + 2;
 
         if (s[len] == '"' && s[len + 1] == ';') {
-          if (!string::is_enough_memory_to_create(len, check_is_enough_memory_for)) {
-            return 0;
+          if constexpr (!vk::is_always_true_v<predicate>) {
+            if (unlikely(!string::is_enough_memory_to_create(len, check_is_enough_memory_for))) {
+              return 0;
+            }
           }
 
           out_var_value = mixed(s, len);
@@ -210,8 +217,10 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
           size = array_size(len, s[1] == ':' && s[2] == '0' && s[3] == ';');
         }
 
-        if (!check_is_enough_memory_for(array<mixed>::estimate_size(size.size, size.is_vector))) {
-          return 0;
+        if constexpr (!vk::is_always_true_v<predicate>) {
+          if (unlikely(!check_is_enough_memory_for(array<mixed>::estimate_size(size.size, size.is_vector)))) {
+            return 0;
+          }
         }
 
         array<mixed> res(size);
@@ -252,8 +261,10 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
                 }
 
                 if (q == k) {
-                  if (!string::is_enough_memory_to_create(k, check_is_enough_memory_for)) {
-                    return 0;
+                  if constexpr (!vk::is_always_true_v<predicate>) {
+                    if (unlikely(!string::is_enough_memory_to_create(k, check_is_enough_memory_for))) {
+                      return 0;
+                    }
                   }
 
                   string key(s, k);
@@ -295,8 +306,10 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
               s += k + 2;
 
               if (s[str_len] == '"' && s[str_len + 1] == ';') {
-                if (!string::is_enough_memory_to_create(str_len, check_is_enough_memory_for)) {
-                  return 0;
+                if constexpr (!vk::is_always_true_v<predicate>) {
+                  if (unlikely(!string::is_enough_memory_to_create(str_len, check_is_enough_memory_for))) {
+                    return 0;
+                  }
                 }
 
                 string key(s, str_len);
