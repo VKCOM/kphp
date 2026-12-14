@@ -278,16 +278,18 @@ public:
   // we can create true vector
   bool has_no_string_keys() const noexcept;
 
-  static constexpr size_t max_size() noexcept {
+  static constexpr int64_t max_size() noexcept {
     return array_inner::MAX_HASHTABLE_SIZE;
   }
 
-  // shows if an element with this key can be stored in a vector without converting it into a map
+  // shows if an element with this integer key can be stored in a vector without converting it into a map
+  // note: makes sense only for vector arrays (`is_vector() == true`), for a map the result is meaningless
   bool is_vector_compatible_key(int64_t int_key) const noexcept {
     return p->is_vector_internal_or_last_index(int_key);
   }
 
-  // shows if an element with this key can be stored in a vector without converting it into a map
+  // same as above, but for a string key: it can be stored in a vector only if it is an integer-like string
+  // note: makes sense only for vector arrays (`is_vector() == true`), for a map the result is meaningless
   bool is_vector_compatible_key(const string& string_key) const noexcept {
     int64_t int_key{};
     return string_key.try_to_int(&int_key) && is_vector_compatible_key(int_key);

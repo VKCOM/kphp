@@ -853,6 +853,9 @@ std::optional<size_t> array<T>::memory_needed_for_converting_to_map() const noex
   return array_inner::estimate_size(new_int_size, false);
 }
 
+// The `memory_needed_for_*` functions mirror what `operator[]` allocates before inserting a key.
+// They are deliberately conservative: `operator[]` for a map grows it on every call without checking
+// whether the key already exists, so overwriting an existing key is accounted as an insertion too.
 template<class T>
 std::optional<size_t> array<T>::memory_needed_for_int_key_insert(int64_t int_key) const noexcept {
   if (!is_vector()) {

@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "common/algorithms/hashes.h"
+#include "common/functional/always-true.h"
 #include "runtime-common/core/runtime-core.h"
 #include "runtime-common/stdlib/serialization/json-functions.h"
 #include "runtime-common/stdlib/serialization/serialize-functions.h"
@@ -22,6 +23,8 @@ void free_memcache_lib();
 const string mc_prepare_key(const string& key);
 
 mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags);
+
+bool mc_is_immediate_query(const string& key);
 
 inline constexpr int64_t MEMCACHE_SERIALIZED = 1U << 0U;
 inline constexpr int64_t MEMCACHE_COMPRESSED = 1U << 1U;
@@ -43,15 +46,18 @@ mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags
   } else if (flags & MEMCACHE_JSON_SERIALIZED) {
     flags ^= MEMCACHE_JSON_SERIALIZED;
     result = json_decode({result_str, static_cast<size_t>(result_str_len)}, {}, std::forward<predicate>(check_is_enough_memory_for)).value_or(mixed{});
-  } else if (static_cast<size_t>(result_str_len) < string::max_size() &&
-             std::forward<predicate>(check_is_enough_memory_for)(string::estimate_memory_usage(result_str_len))) {
+  } else {
+    if constexpr (!vk::is_always_true_v<predicate>) {
+      if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(result_str_len)))) {
+        return result;
+      }
+    }
+
     result = string(result_str, result_str_len);
   }
 
   return result;
 }
-
-bool mc_is_immediate_query(const string& key);
 
 struct C$Memcache : public abstract_refcountable_php_interface {
 public:

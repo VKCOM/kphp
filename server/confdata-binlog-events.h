@@ -84,10 +84,6 @@ struct lev_confdata_store_wrapper : impl_::confdata_event<BASE, impl_::select_st
 public:
   static_assert(vk::is_type_in_list<BASE, index_entry, lev_pmemcached_store, lev_pmemcached_store_forever>{}, "unexpected type");
 
-  mixed get_value_as_var() const noexcept {
-    return get_value_as_var([](size_t /*bytes*/) noexcept { return true; });
-  }
-
   template<typename predicate>
   mixed get_value_as_var(predicate&& check_is_enough_memory_for) const noexcept {
     const char *mem = BASE::data + BASE::key_len;

@@ -809,7 +809,7 @@ private:
       array_for_second_key.set_value(processing_key_.make_second_key_copy(), processing_value_);
       // array insertion will detach the array RC
       assert(array_for_second_key.get_reference_counter() == 1);
-      
+
       return OperationStatus::full_update;
     }
 

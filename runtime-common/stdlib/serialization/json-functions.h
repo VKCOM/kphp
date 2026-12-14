@@ -184,7 +184,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
 
     const auto [end, len]{*string_bounds};
     if constexpr (!vk::is_always_true_v<predicate>) {
-      if (unlikely(len >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(len)))) {
+      if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(len)))) {
         return false;
       }
     }
@@ -194,7 +194,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
       return false;
     }
 
-    new (&v) mixed(value);
+    new (&v) mixed(std::move(value));
 
     return true;
   }
@@ -216,7 +216,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
           }
         }
 
-        res.push_back(value);
+        res.push_back(std::move(value));
         json_skip_blanks(s.data(), i);
       } while (s[i++] == ',');
 
@@ -227,7 +227,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
       i++;
     }
 
-    new (&v) mixed(res);
+    new (&v) mixed(std::move(res));
 
     return true;
   }
@@ -272,8 +272,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
     // to overcome it we add dummy key to php array that make array::is_vector() returning false, so we have difference
     if (!json_obj_magic_key.empty() && res.empty()) {
       if constexpr (!vk::is_always_true_v<predicate>) {
-        if (unlikely(json_obj_magic_key.size() >= string::max_size() ||
-                     !check_is_enough_memory_for(string::estimate_memory_usage(json_obj_magic_key.size())))) {
+        if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(json_obj_magic_key.size())))) {
           return false;
         }
       }
@@ -289,7 +288,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
       res[magic_key] = true;
     }
 
-    new (&v) mixed(res);
+    new (&v) mixed(std::move(res));
 
     return true;
   }
