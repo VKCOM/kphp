@@ -184,7 +184,7 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
 
     const auto [end, len]{*string_bounds};
     if constexpr (!vk::is_always_true_v<predicate>) {
-      if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(len)))) {
+      if (unlikely(len >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(len)))) {
         return false;
       }
     }
@@ -272,7 +272,8 @@ bool do_json_decode(std::string_view s, size_t& i, mixed& v, std::string_view js
     // to overcome it we add dummy key to php array that make array::is_vector() returning false, so we have difference
     if (!json_obj_magic_key.empty() && res.empty()) {
       if constexpr (!vk::is_always_true_v<predicate>) {
-        if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(json_obj_magic_key.size())))) {
+        if (unlikely(json_obj_magic_key.size() >= string::max_size() ||
+                     !check_is_enough_memory_for(string::estimate_memory_usage(json_obj_magic_key.size())))) {
           return false;
         }
       }

@@ -145,7 +145,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
 
           if (k == j) {
             if constexpr (!vk::is_always_true_v<predicate>) {
-              if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(j)))) {
+              if (unlikely(static_cast<size_t>(j) >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(j)))) {
                 return 0;
               }
             }
@@ -262,7 +262,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
 
                 if (q == k) {
                   if constexpr (!vk::is_always_true_v<predicate>) {
-                    if (unlikely(!check_is_enough_memory_for(string::estimate_memory_usage(k)))) {
+                    if (unlikely(static_cast<size_t>(k) >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(k)))) {
                       return 0;
                     }
                   }
