@@ -199,9 +199,20 @@ private:
 
   inline void convert_to_map();
 
-  inline std::optional<int64_t> size_to_grow_vector() const noexcept __attribute__((always_inline));
-  inline std::optional<int64_t> size_to_grow_map() const noexcept __attribute__((always_inline));
-  inline int64_t size_to_convert_to_map() const noexcept __attribute__((always_inline));
+  static constexpr int64_t new_size_for_vector(int64_t size) noexcept {
+    return 2 * size;
+  }
+
+  static constexpr int64_t new_size_for_map(int64_t size) noexcept {
+    return 2 * size + 1;
+  }
+
+  static constexpr int64_t new_size_for_map_conversion(int64_t size) noexcept {
+    return size + 4;
+  }
+
+  inline bool vector_needs_space() const noexcept __attribute__((always_inline));
+  inline bool map_needs_space() const noexcept __attribute__((always_inline));
 
   inline std::optional<size_t> memory_needed_for_vector_growth() const noexcept;
   inline std::optional<size_t> memory_needed_for_map_growth() const noexcept;
