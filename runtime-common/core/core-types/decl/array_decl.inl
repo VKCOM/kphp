@@ -211,8 +211,8 @@ private:
     return int64_t{p->size} + 4;
   }
 
-  bool vector_needs_space() const noexcept __attribute__((always_inline));
-  bool map_needs_space() const noexcept __attribute__((always_inline));
+  inline bool vector_needs_space() const noexcept __attribute__((always_inline));
+  inline bool map_needs_space() const noexcept __attribute__((always_inline));
 
   std::optional<size_t> memory_needed_for_vector_growth() const noexcept;
   std::optional<size_t> memory_needed_for_map_growth() const noexcept;

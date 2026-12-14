@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "common/functional/always-true.h"
 #include "common/type_traits/list_of_types.h"
 #include "common/wrappers/string_view.h"
 #include "runtime-common/core/runtime-core.h"
@@ -83,6 +84,10 @@ template<class BASE, int STORE_OPERATION>
 struct lev_confdata_store_wrapper : impl_::confdata_event<BASE, impl_::select_store_evenet<BASE, STORE_OPERATION>> {
 public:
   static_assert(vk::is_type_in_list<BASE, index_entry, lev_pmemcached_store, lev_pmemcached_store_forever>{}, "unexpected type");
+
+  mixed get_value_as_var() const noexcept {
+    return get_value_as_var(vk::always_true{});
+  }
 
   template<typename predicate>
   mixed get_value_as_var(predicate&& check_is_enough_memory_for) const noexcept {
