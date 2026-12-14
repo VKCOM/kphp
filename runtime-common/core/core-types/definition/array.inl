@@ -663,8 +663,8 @@ bool array<T>::has_no_string_keys() const noexcept {
 }
 
 template<class T>
-bool array<T>::mutate_if_vector_shared(uint32_t mul) {
-  return mutate_to_size_if_vector_shared(mul * int64_t{p->size});
+bool array<T>::mutate_if_vector_shared() {
+  return mutate_to_size_if_vector_shared(p->size);
 }
 
 template<class T>
@@ -687,8 +687,8 @@ bool array<T>::mutate_to_size_if_vector_shared(int64_t int_size) {
 }
 
 template<class T>
-bool array<T>::mutate_if_map_shared(uint32_t mul) {
-  return mutate_to_size_if_map_shared(mul * int64_t{p->size} + 1);
+bool array<T>::mutate_if_map_shared() {
+  return mutate_to_size_if_map_shared(int64_t{p->size} + 1);
 }
 
 template<class T>
@@ -706,8 +706,10 @@ bool array<T>::mutate_to_size_if_map_shared(int64_t int_size) {
 
     p->dispose();
     p = new_array;
+
     return true;
   }
+
   return false;
 }
 

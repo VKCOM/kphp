@@ -188,10 +188,10 @@ private:
     inline array_inner& operator=(const array_inner& other) = delete;
   };
 
-  inline bool mutate_if_vector_shared(uint32_t mul = 1);
+  inline bool mutate_if_vector_shared();
   inline bool mutate_to_size_if_vector_shared(int64_t int_size);
   inline void mutate_to_size(int64_t int_size);
-  inline bool mutate_if_map_shared(uint32_t mul = 1);
+  inline bool mutate_if_map_shared();
   inline bool mutate_to_size_if_map_shared(int64_t int_size);
   inline void mutate_if_vector_needs_space();
   inline void mutate_if_map_needs_space();
@@ -211,13 +211,13 @@ private:
     return size + 4;
   }
 
-  inline bool vector_needs_space() const noexcept __attribute__((always_inline));
-  inline bool map_needs_space() const noexcept __attribute__((always_inline));
+  bool vector_needs_space() const noexcept __attribute__((always_inline));
+  bool map_needs_space() const noexcept __attribute__((always_inline));
 
-  inline std::optional<size_t> memory_needed_for_vector_growth() const noexcept;
-  inline std::optional<size_t> memory_needed_for_map_growth() const noexcept;
-  inline std::optional<size_t> memory_needed_for_converting_to_map() const noexcept;
-  inline std::optional<size_t> memory_needed_for_int_key_insert(int64_t int_key) const noexcept;
+  std::optional<size_t> memory_needed_for_vector_growth() const noexcept;
+  std::optional<size_t> memory_needed_for_map_growth() const noexcept;
+  std::optional<size_t> memory_needed_for_converting_to_map() const noexcept;
+  std::optional<size_t> memory_needed_for_int_key_insert(int64_t int_key) const noexcept;
 
   template<class T1>
   inline void copy_from(const array<T1>& other);
