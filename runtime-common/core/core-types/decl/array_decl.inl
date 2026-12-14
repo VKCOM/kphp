@@ -199,16 +199,16 @@ private:
 
   inline void convert_to_map();
 
-  static constexpr int64_t new_size_for_vector(int64_t size) noexcept {
-    return 2 * size;
+  int64_t new_size_for_vector() const noexcept {
+    return 2 * int64_t{p->size};
   }
 
-  static constexpr int64_t new_size_for_map(int64_t size) noexcept {
-    return 2 * size + 1;
+  int64_t new_size_for_map() const noexcept {
+    return 2 * int64_t{p->size} + 1;
   }
 
-  static constexpr int64_t new_size_for_map_conversion(int64_t size) noexcept {
-    return size + 4;
+  int64_t new_size_for_map_conversion() const noexcept {
+    return int64_t{p->size} + 4;
   }
 
   bool vector_needs_space() const noexcept __attribute__((always_inline));
