@@ -56,7 +56,8 @@ auto decode_value(const tl::confdata::keyValuePair& event, predicate&& check_is_
     return json_decode(event.value.value, {}, check_is_enough_memory_for).value_or(mixed{});
   }
 
-  if (event.value.value.size() >= string::max_size() || !check_is_enough_memory_for(string::estimate_memory_usage(event.value.value.size()))) [[unlikely]] {
+  if (event.value.value.size() >= string::max_size() ||
+      !std::forward<predicate>(check_is_enough_memory_for)(string::estimate_memory_usage(event.value.value.size()))) [[unlikely]] {
     return {};
   }
 
@@ -510,9 +511,8 @@ auto InstanceState::apply_events(kphp::confdata::storage& storage, kphp::confdat
     }
 
     const auto decode{[&event](kphp::confdata::storage::editor::memory_check check) noexcept { return decode_value(event.inner, check); }};
-    const auto applied{event.inner.value.value.empty()
-                           ? (++m_delete_events_count, editor.erase(event.inner.key.value))
-                           : (++m_update_events_count, editor.upsert(event.inner.key.value, decode))};
+    const auto applied{event.inner.value.value.empty() ? (++m_delete_events_count, editor.erase(event.inner.key.value))
+                                                       : (++m_update_events_count, editor.upsert(event.inner.key.value, decode))};
     if (!applied) [[unlikely]] {
       const auto usage{storage.memory_usage()};
       kphp::log::warning("not enough confdata shared memory to apply event: key -> {}, used -> {}, threshold -> {}, capacity -> {}", event.inner.key.value,

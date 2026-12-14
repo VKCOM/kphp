@@ -6,6 +6,7 @@
 
 #include <cstddef>
 
+#include "common/functional/always-true.h"
 #include "runtime-common/core/utils/kphp-assert-core.h"
 #include "runtime-common/stdlib/serialization/json-functions.h"
 #include "runtime-common/stdlib/serialization/serialize-functions.h"
@@ -152,7 +153,7 @@ const char* mc_parse_value(const char* result, int result_len, const char** key,
 }
 
 mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags) {
-  return mc_get_value(result_str, result_str_len, flags, [](size_t /*bytes*/) noexcept { return true; });
+  return mc_get_value(result_str, result_str_len, flags, vk::always_true{});
 }
 
 void mc_set_callback(const char* result, int result_len __attribute__((unused))) {
