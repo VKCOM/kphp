@@ -48,7 +48,7 @@ mixed mc_get_value(const char* result_str, int32_t result_str_len, int64_t flags
     result = json_decode({result_str, static_cast<size_t>(result_str_len)}, {}, std::forward<predicate>(check_is_enough_memory_for)).value_or(mixed{});
   } else {
     if constexpr (!vk::is_always_true_v<predicate>) {
-      if (unlikely(static_cast<size_t>(result_str_len) >= string::max_size() ||
+      if (unlikely(static_cast<size_t>(result_str_len) > string::max_size() ||
                    !check_is_enough_memory_for(string::estimate_memory_usage(result_str_len)))) {
         return result;
       }
