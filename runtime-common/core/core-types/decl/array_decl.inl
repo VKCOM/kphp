@@ -278,7 +278,7 @@ public:
   // we can create true vector
   bool has_no_string_keys() const noexcept;
 
-  static constexpr int64_t max_size() noexcept {
+  static constexpr uint32_t max_size() noexcept {
     return array_inner::MAX_HASHTABLE_SIZE;
   }
 

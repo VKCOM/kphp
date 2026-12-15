@@ -67,7 +67,7 @@ void PhpSerializer::serialize(const Optional<T>& opt) noexcept {
 // Do the conversion up front for the declared length instead,
 // so that inserting at most `declared_len` keys never reallocates.
 template<typename predicate, typename key_type>
-bool convert_to_map_if_required(array<mixed>& res, const key_type& key, int64_t declared_len, predicate& check_is_enough_memory_for) noexcept {
+bool convert_to_map_if_required(array<mixed>& res, const key_type& key, uint32_t declared_len, predicate& check_is_enough_memory_for) noexcept {
   if (!res.is_vector() || res.is_vector_compatible_key(key)) {
     return true;
   }
@@ -194,17 +194,13 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
     if (s[1] == ':') {
       const char* s_begin = s;
       s += 2;
-      int j = 0;
-      int len = 0;
+      uint32_t j = 0;
+      uint32_t len = 0;
       while ('0' <= s[j] && s[j] <= '9') {
-        if (len > array<mixed>::max_size()) {
-          return 0;
-        }
-
         len = len * 10 + s[j++] - '0';
       }
 
-      if (j > 0 && len >= 0 && len <= array<mixed>::max_size() && s[j] == ':' && s[j + 1] == '{') {
+      if (j > 0 && len <= array<mixed>::max_size() && s[j] == ':' && s[j + 1] == '{') {
         s += j + 2;
         s_len -= j + 4;
 
@@ -220,7 +216,7 @@ int do_unserialize(const char* s, int s_len, mixed& out_var_value, predicate& ch
         }
 
         array<mixed> res(size);
-        const int declared_len{len};
+        const uint32_t declared_len{len};
         while (len-- > 0) {
           if (s[0] == 'i' && s[1] == ':') {
             s += 2;
