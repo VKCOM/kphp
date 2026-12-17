@@ -106,15 +106,13 @@ inline resource f$fopen(const string& filename, const string& mode, [[maybe_unus
   return resource{false};
 }
 
-inline kphp::coro::task<bool> f$fclose(resource stream) noexcept {
-  if (auto sync_resource{from_mixed<class_instance<kphp::fs::sync_resource>>(stream, {})}; !sync_resource.is_null()) {
-    co_return sync_resource.get()->close();
-  } else if (auto async_resource{from_mixed<class_instance<kphp::fs::async_resource>>(stream, {})}; !async_resource.is_null()) {
-    co_return co_await kphp::forks::id_managed(async_resource.get()->close());
+inline bool f$fclose(const resource& stream) noexcept {
+  if (auto stream_resource{from_mixed<class_instance<kphp::fs::resource>>(stream, {})}; !stream_resource.is_null()) {
+    return stream_resource.get()->close().has_value();
   }
 
   kphp::log::warning("unexpected resource in fclose -> {}", stream.to_string().c_str());
-  co_return false;
+  return false;
 }
 
 inline bool f$file_exists(const string& name) noexcept {
@@ -164,15 +162,13 @@ inline kphp::coro::task<Optional<string>> f$fread(resource stream, int64_t lengt
   co_return *expected == static_cast<size_t>(length) ? std::move(data) : f$substr(data, 0, static_cast<int64_t>(*expected));
 }
 
-inline kphp::coro::task<bool> f$fflush(resource stream) noexcept {
-  if (auto sync_resource{from_mixed<class_instance<kphp::fs::sync_resource>>(stream, {})}; !sync_resource.is_null()) {
-    co_return sync_resource.get()->flush();
-  } else if (auto async_resource{from_mixed<class_instance<kphp::fs::async_resource>>(stream, {})}; !async_resource.is_null()) {
-    co_return co_await kphp::forks::id_managed(async_resource.get()->flush());
+inline bool f$fflush(const resource& stream) noexcept {
+  if (auto stream_resource{from_mixed<class_instance<kphp::fs::resource>>(stream, {})}; !stream_resource.is_null()) {
+    return stream_resource.get()->flush().has_value();
   }
 
   kphp::log::warning("unexpected resource in fflush -> {}", stream.to_string().c_str());
-  co_return false;
+  return false;
 }
 
 inline resource f$stream_socket_client(const string& address, std::optional<std::reference_wrapper<mixed>> error_code = {},

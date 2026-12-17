@@ -29,9 +29,7 @@ function vfprintf ($stream, $format ::: string, $args ::: array) ::: int | false
 function fprintf ($stream, $format ::: string, ...$args) ::: int | false;
  /** @kphp-extern-func-info interruptible */
 function fread ($stream ::: mixed, $length ::: int): string | false;
-/** @kphp-extern-func-info interruptible */
 function fflush ($stream ::: mixed): bool;
-/** @kphp-extern-func-info interruptible */
 function fclose ($stream ::: mixed): bool;
 function unlink ($name ::: string) ::: bool;
 
