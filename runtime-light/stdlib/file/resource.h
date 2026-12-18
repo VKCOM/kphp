@@ -19,11 +19,8 @@
 #include <type_traits>
 #include <utility>
 
-#include "runtime-common/core/allocator/script-allocator.h"
 #include "runtime-common/core/class-instance/refcountable-php-classes.h"
 #include "runtime-common/core/runtime-core.h"
-#include "runtime-common/core/std/containers.h"
-#include "runtime-light/coroutine/io-scheduler.h"
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/server/http/http-server-state.h"
@@ -118,6 +115,9 @@ struct resource : public refcountable_polymorphic_php_classes<may_be_mixed_base>
   const char* get_class() const noexcept final {
     return "resource";
   }
+
+  virtual auto flush() noexcept -> std::expected<void, int32_t> = 0;
+  virtual auto close() noexcept -> std::expected<void, int32_t> = 0;
 };
 
 // ================================================================================================
@@ -127,8 +127,6 @@ struct sync_resource : public resource {
   virtual auto read(std::span<std::byte>) noexcept -> std::expected<size_t, int32_t> = 0;
   virtual auto pread(std::span<std::byte>, uint64_t) noexcept -> std::expected<size_t, int32_t> = 0;
   virtual auto get_contents() noexcept -> std::expected<string, int32_t> = 0;
-  virtual auto flush() noexcept -> std::expected<void, int32_t> = 0;
-  virtual auto close() noexcept -> std::expected<void, int32_t> = 0;
   virtual auto eof() const noexcept -> std::expected<bool, int32_t> = 0;
 };
 
@@ -602,56 +600,31 @@ struct async_resource : public resource {
   virtual auto write(std::span<const std::byte>) noexcept -> kphp::coro::task<std::expected<size_t, int32_t>> = 0;
   virtual auto read(std::span<std::byte>) noexcept -> kphp::coro::task<std::expected<size_t, int32_t>> = 0;
   virtual auto get_contents() noexcept -> kphp::coro::task<std::expected<string, int32_t>> = 0;
-  virtual auto flush() noexcept -> kphp::coro::task<std::expected<void, int32_t>> = 0;
-  virtual auto close() noexcept -> kphp::coro::task<std::expected<void, int32_t>> = 0;
 };
 
 // ================================================================================================
 
-// FIXME: Address Buffered Socket Data Loss Issue
-//
-// Problem Description:
-// This class implements buffered I/O for socket operations. A potential issue arises
-// when a user creates a socket and stores it in a global variable. If the user writes
-// data to the socket using `fwrite` but does not explicitly call `fflush`, the buffered
-// data may never be sent. This occurs because destructors for global variables are not
-// guaranteed to be called before program termination, leading to unsent data remaining
-// in the buffer.
 class socket : public async_resource {
   bool m_open{true};
   kphp::component::stream m_stream;
-  kphp::stl::vector<std::byte, kphp::memory::script_allocator> m_buf;
 
   explicit socket(kphp::component::stream stream) noexcept
       : m_stream(std::move(stream)) {}
 
-  auto finalized() const noexcept -> bool;
-  static auto finalizer(kphp::component::stream stream, kphp::stl::vector<std::byte, kphp::memory::script_allocator> buf) noexcept -> kphp::coro::task<>;
-
 public:
   socket(socket&& other) noexcept
       : m_open(std::exchange(other.m_open, false)),
-        m_stream(std::move(other.m_stream)),
-        m_buf(std::move(other.m_buf)) {}
+        m_stream(std::move(other.m_stream)) {}
 
   socket& operator=(socket&& other) noexcept {
     if (this != std::addressof(other)) {
-      if (!finalized()) {
-        kphp::coro::io_scheduler::get().spawn(finalizer(std::move(m_stream), std::move(m_buf)));
-      }
-
       m_open = std::exchange(other.m_open, false);
       m_stream = std::move(other.m_stream);
-      m_buf = std::move(other.m_buf);
     }
     return *this;
   }
 
-  ~socket() override {
-    if (!finalized()) {
-      kphp::coro::io_scheduler::get().spawn(finalizer(std::move(m_stream), std::move(m_buf)));
-    }
-  }
+  ~socket() override = default;
 
   socket(const socket&) = delete;
   socket& operator=(const socket&) = delete;
@@ -663,17 +636,9 @@ public:
   auto write(std::span<const std::byte> buf) noexcept -> kphp::coro::task<std::expected<size_t, int32_t>> override;
   auto read(std::span<std::byte> buf) noexcept -> kphp::coro::task<std::expected<size_t, int32_t>> override;
   auto get_contents() noexcept -> kphp::coro::task<std::expected<string, int32_t>> override;
-  auto flush() noexcept -> kphp::coro::task<std::expected<void, int32_t>> override;
-  auto close() noexcept -> kphp::coro::task<std::expected<void, int32_t>> override;
+  auto flush() noexcept -> std::expected<void, int32_t> override;
+  auto close() noexcept -> std::expected<void, int32_t> override;
 };
-
-inline auto socket::finalized() const noexcept -> bool {
-  return !m_open || m_buf.empty();
-}
-
-inline auto socket::finalizer(kphp::component::stream stream, kphp::stl::vector<std::byte, kphp::memory::script_allocator> buf) noexcept -> kphp::coro::task<> {
-  std::ignore = co_await stream.write_all({buf});
-}
 
 inline auto socket::open(std::string_view scheme) noexcept -> std::expected<socket, int32_t> {
   std::expected<socket, int32_t> expected{std::unexpected{k2::errno_einval}};
@@ -699,8 +664,7 @@ inline auto socket::write(std::span<const std::byte> buf) noexcept -> kphp::coro
   if (!m_open) [[unlikely]] {
     co_return std::unexpected{k2::errno_enodev};
   }
-  m_buf.append_range(buf);
-  co_return std::expected<size_t, int32_t>{buf.size()};
+  co_return co_await m_stream.write(buf);
 }
 
 inline auto socket::read(std::span<std::byte> buf) noexcept -> kphp::coro::task<std::expected<size_t, int32_t>> {
@@ -714,26 +678,20 @@ inline auto socket::get_contents() noexcept -> kphp::coro::task<std::expected<st
   co_return std::unexpected{m_open ? k2::errno_efault : k2::errno_enodev};
 }
 
-inline auto socket::flush() noexcept -> kphp::coro::task<std::expected<void, int32_t>> {
+inline auto socket::flush() noexcept -> std::expected<void, int32_t> {
   if (!m_open) [[unlikely]] {
-    co_return std::unexpected{k2::errno_enodev};
+    return std::unexpected{k2::errno_enodev};
   }
-
-  if (auto expected{co_await m_stream.write_all({m_buf})}; !expected) [[unlikely]] {
-    co_return std::move(expected);
-  }
-  m_buf.clear();
-  co_return std::expected<void, int32_t>{};
+  return {};
 }
 
-inline auto socket::close() noexcept -> kphp::coro::task<std::expected<void, int32_t>> {
-  if (auto expected{co_await flush()}; !expected) [[unlikely]] {
-    co_return std::move(expected);
+inline auto socket::close() noexcept -> std::expected<void, int32_t> {
+  if (!std::exchange(m_open, false)) [[unlikely]] {
+    return std::unexpected{k2::errno_enodev};
   }
 
-  m_open = false;
   m_stream.reset(k2::INVALID_PLATFORM_DESCRIPTOR);
-  co_return std::expected<void, int32_t>{};
+  return {};
 }
 
 } // namespace kphp::fs
