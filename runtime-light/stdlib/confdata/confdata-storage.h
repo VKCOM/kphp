@@ -32,14 +32,14 @@ namespace kphp::confdata {
 
 enum class storage_error : uint8_t { misaligned_buffer, insufficient_buffer, size_overflow, memory_limit_exceeded, invalid_oom_handling_size, invalid_storage };
 
-enum class mutation_error : uint8_t { not_enough_memory };
+enum class update_error : uint8_t { sample_busy, not_enough_memory, soft_oom };
 
 struct storage_memory_usage final {
   /** Outstanding allocator bytes, including objects awaiting reclamation. */
   size_t m_allocated{};
   /** Allocator frontier, including fragmentation that cannot be reused directly. */
   size_t m_used{};
-  /** Usage at which the writer must rotate to a freshly synchronized piece. */
+  /** Usage above which the writer enters hard OOM. */
   size_t m_oom_threshold{};
   /** Complete allocator capacity, including OOM-handling headroom. */
   size_t m_capacity{};
@@ -141,15 +141,14 @@ public:
    * Constructs a new writer-side storage in `memory`.
    *
    * `oom_handling_size` remains allocatable so an in-flight operation can
-   * finish safely, but reaching that final part of the pool asks the writer to
-   * discard the unpublished update and rotate to a new piece.
+   * finish safely. Reaching that final part of the pool rejects the update.
    */
   auto init(std::span<std::byte> memory, size_t oom_handling_size = 0) noexcept -> std::expected<void, storage_error>;
   /** Builds the immutable wildcard index, rejecting allocations that would reach the OOM threshold. */
   auto initialize_wildcards(std::span<const std::string_view> wildcards) noexcept -> std::expected<void, predefined_wildcards_error>;
   auto memory() const noexcept -> std::span<const std::byte>;
   auto memory_usage() const noexcept -> storage_memory_usage;
-  auto is_oom_threshold_reached() const noexcept -> bool;
+  auto has_enough_memory_for_value(size_t encoded_size) noexcept -> bool;
   /** Pins the current sample for a newly connected reader. */
   auto acquire_active_sample() noexcept -> sample_id;
   /** Releases the sample when that reader disconnects. */
@@ -159,12 +158,18 @@ public:
   /** Starts a sync whose wildcard arrays are created using a completed snapshot sizing pass. */
   auto start_sync(const sync_size_hints& size_hints) noexcept -> editor;
   /** Starts an incremental update by copying the current immutable map. */
-  auto start_update() noexcept -> std::optional<editor>;
+  auto start_update() noexcept -> std::expected<editor, update_error>;
+  /** Whether the next sample slot is available after reclaiming retired samples. */
+  auto has_update_slot() const noexcept -> bool;
+  auto contains_active_key(std::string_view key) const noexcept -> bool;
 
   // Reader-side API.
   /** Opens an initialized reader-side storage. */
   auto open(std::span<const std::byte> memory) noexcept -> std::expected<void, storage_error>;
   auto values(sample_id id) const noexcept -> const map_type&;
+  /** Looks up a logical key. A stored PHP null yields an engaged optional. */
+  static auto find_value(const map_type& values, const predefined_wildcards& wildcards,
+                         std::string_view key) noexcept -> std::optional<std::reference_wrapper<const mixed>>;
 
 private:
   template<std::invocable callback_type>
@@ -174,7 +179,8 @@ private:
   auto allocator() noexcept -> kphp::memory::pool_allocator&;
   auto resource() noexcept -> resource_type&;
   auto has_enough_memory(std::initializer_list<size_t> allocations) noexcept -> bool;
-  auto begin_update(bool copy_active_sample, sync_size_hints_ref size_hints = {}) noexcept -> std::optional<editor>;
+  auto next_sample_id() const noexcept -> sample_id;
+  auto begin_update(bool copy_active_sample, sync_size_hints_ref size_hints = {}) noexcept -> std::expected<editor, update_error>;
   auto commit(editor& update) noexcept -> void;
   auto cancel(editor& update) noexcept -> void;
   auto reclaim_retired_samples() noexcept -> void;
@@ -289,10 +295,10 @@ public:
    */
   template<std::invocable value_factory_type>
   requires std::same_as<std::invoke_result_t<value_factory_type>, mixed> && std::is_nothrow_invocable_v<value_factory_type>
-  [[nodiscard]] auto upsert(std::string_view key, size_t encoded_value_size,
-                            value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error>;
+  [[nodiscard]] auto upsert(std::string_view key, size_t encoded_value_size, value_factory_type&& value_factory) noexcept -> std::expected<bool, update_error>;
   /** Applies one deletion to every denormalized representation of `key`. */
-  [[nodiscard]] auto erase(std::string_view key) noexcept -> std::expected<bool, mutation_error>;
+  [[nodiscard]] auto erase(std::string_view key) noexcept -> std::expected<bool, update_error>;
+  auto contains_key(std::string_view key) const noexcept -> bool;
   auto changed() const noexcept -> bool;
   /** Atomically publishes this working copy as the active sample. */
   auto commit() noexcept -> void;
@@ -303,15 +309,11 @@ public:
 template<std::invocable value_factory_type>
 requires std::same_as<std::invoke_result_t<value_factory_type>, mixed> && std::is_nothrow_invocable_v<value_factory_type>
 auto storage::editor::upsert(std::string_view key, size_t encoded_value_size,
-                             value_factory_type&& value_factory) noexcept -> std::expected<bool, mutation_error> {
+                             value_factory_type&& value_factory) noexcept -> std::expected<bool, update_error> {
   kphp::log::assertion(m_owner != nullptr);
-  // Match legacy confdata's heuristic decoding allowance. Include a string
-  // header so small raw values also fit, and reject arithmetic overflow.
-  constexpr size_t decoding_factor{10};
-  const auto value_bytes{encoded_value_size > std::numeric_limits<size_t>::max() / decoding_factor ? std::numeric_limits<size_t>::max()
-                                                                                                   : encoded_value_size * decoding_factor};
-  if (!check_has_enough_memory({value_bytes, string::estimate_memory_usage(0)})) [[unlikely]] {
-    return std::unexpected{mutation_error::not_enough_memory};
+  if (m_memory_exhausted || !m_owner->has_enough_memory_for_value(encoded_value_size)) [[unlikely]] {
+    m_memory_exhausted = true;
+    return std::unexpected{update_error::not_enough_memory};
   }
 
   bool changed{};
@@ -322,7 +324,7 @@ auto storage::editor::upsert(std::string_view key, size_t encoded_value_size,
   });
   m_changed = changed || m_changed;
   if (m_memory_exhausted) [[unlikely]] {
-    return std::unexpected{mutation_error::not_enough_memory};
+    return std::unexpected{update_error::not_enough_memory};
   }
   return changed;
 }

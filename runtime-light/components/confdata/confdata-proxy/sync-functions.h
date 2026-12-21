@@ -20,7 +20,6 @@
 #include "runtime-common/core/allocator/script-allocator.h"
 #include "runtime-common/core/std/containers.h"
 #include "runtime-light/components/confdata/confdata-proxy/tl.h"
-#include "runtime-light/coroutine/io-scheduler.h"
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
@@ -166,29 +165,14 @@ auto replay(encoded_snapshot_pages pages, const event_handler_type& event_handle
   return {};
 }
 
-// Longpoll loop: invokes `event_handler` for each event as it arrives, throttled to at most one batch per second:
-// events that arrive between round-trips are buffered by the proxy and coalesced into the next batch. Returns only on error;
-// `subscribe_error::old_offset` means that the local version is too old and a clean `sync` is required.
-// `from` must be a synced pagination, typically the one returned by `sync`; `subscribe_error::not_synced` is returned otherwise.
-//
-// `event_handler` is invoked once per round-trip with a batch of events; the batch is only valid
-// for the duration of the call and must be copied if it needs to be retained.
+// Fetches and applies one incremental batch from a synced cursor.
 template<std::predicate<std::span<const tl::confdata::KeyValuePair>> event_handler_type>
 auto update(std::string_view confdata_proxy_actor, kphp::confdata::pagination& from,
             event_handler_type event_handler) noexcept -> kphp::coro::task<std::expected<void, kphp::confdata::subscribe_error>> {
-  // limits the update rate to at most one batch per interval
-  static constexpr auto UPDATE_INTERVAL{std::chrono::seconds{1}};
-
   if (!from.m_has_synced) [[unlikely]] {
     co_return std::unexpected{kphp::confdata::subscribe_error::not_synced};
   }
-
-  for (auto& io_scheduler{kphp::coro::io_scheduler::get()};;) {
-    if (auto expected{co_await subscribe(confdata_proxy_actor, from, event_handler)}; !expected) [[unlikely]] {
-      co_return std::unexpected{expected.error()};
-    }
-    co_await io_scheduler.schedule(UPDATE_INTERVAL);
-  }
+  co_return co_await subscribe(confdata_proxy_actor, from, event_handler);
 }
 
 } // namespace kphp::confdata

@@ -9,9 +9,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -249,10 +251,10 @@ storage::editor::~editor() {
   cancel();
 }
 
-auto storage::editor::erase(std::string_view key) noexcept -> std::expected<bool, mutation_error> {
+auto storage::editor::erase(std::string_view key) noexcept -> std::expected<bool, update_error> {
   kphp::log::assertion(m_owner != nullptr);
   if (m_memory_exhausted) [[unlikely]] {
-    return std::unexpected{mutation_error::not_enough_memory};
+    return std::unexpected{update_error::not_enough_memory};
   }
   bool erased{};
   m_owner->with_storage_allocator([this, key, &erased] noexcept {
@@ -261,9 +263,14 @@ auto storage::editor::erase(std::string_view key) noexcept -> std::expected<bool
   });
   m_changed = erased || m_changed;
   if (m_memory_exhausted) [[unlikely]] {
-    return std::unexpected{mutation_error::not_enough_memory};
+    return std::unexpected{update_error::not_enough_memory};
   }
   return erased;
+}
+
+auto storage::editor::contains_key(std::string_view key) const noexcept -> bool {
+  kphp::log::assertion(m_owner != nullptr);
+  return find_value(m_values, m_owner->wildcards(), key).has_value();
 }
 
 auto storage::editor::changed() const noexcept -> bool {
@@ -599,9 +606,11 @@ auto storage::memory_usage() const noexcept -> storage_memory_usage {
           .m_capacity = memory_stats.memory_limit};
 }
 
-auto storage::is_oom_threshold_reached() const noexcept -> bool {
-  const auto usage{memory_usage()};
-  return usage.m_used >= usage.m_oom_threshold;
+auto storage::has_enough_memory_for_value(size_t encoded_size) noexcept -> bool {
+  // Match legacy confdata's heuristic decoding allowance.
+  constexpr size_t decoding_factor{10};
+  return encoded_size <= std::numeric_limits<size_t>::max() / decoding_factor &&
+         has_enough_memory({encoded_size * decoding_factor, string::estimate_memory_usage(0)});
 }
 
 auto storage::wildcards() const noexcept -> const predefined_wildcards& {
@@ -631,6 +640,31 @@ auto storage::values(sample_id id) const noexcept -> const map_type& {
   return m_state->m_samples[id].m_values;
 }
 
+auto storage::find_value(const map_type& values, const predefined_wildcards& wildcards,
+                         std::string_view key) noexcept -> std::optional<std::reference_wrapper<const mixed>> {
+  const auto views{split_key(key, wildcards)};
+  if (!views) [[unlikely]] {
+    return std::nullopt;
+  }
+  const key_handles handles{*views};
+  const auto section_it{values.find(handles.section())};
+  if (section_it == values.end()) {
+    return std::nullopt;
+  }
+  if (views->kind() == section_kind::simple_key) {
+    return std::cref(section_it->second);
+  }
+  kphp::log::assertion(section_it->second.is_array());
+  if (const auto* value{section_it->second.as_array().find_value(handles.remainder())}; value != nullptr) {
+    return std::cref(*value);
+  }
+  return std::nullopt;
+}
+
+auto storage::contains_active_key(std::string_view key) const noexcept -> bool {
+  return find_value(values(m_active_sample), wildcards(), key).has_value();
+}
+
 auto storage::start_sync() noexcept -> editor {
   kphp::log::assertion(is_initialized());
   kphp::log::assertion(is_valid_sample_id(m_active_sample));
@@ -650,11 +684,21 @@ auto storage::start_sync(const sync_size_hints& size_hints) noexcept -> editor {
   return std::move(*update);
 }
 
-auto storage::start_update() noexcept -> std::optional<editor> {
+auto storage::start_update() noexcept -> std::expected<editor, update_error> {
   kphp::log::assertion(is_initialized());
   kphp::log::assertion(is_valid_sample_id(m_active_sample));
   kphp::log::assertion(m_has_committed_sample);
   return begin_update(true);
+}
+
+auto storage::has_update_slot() const noexcept -> bool {
+  kphp::log::assertion(is_initialized());
+  return m_state->m_samples[next_sample_id()].m_readers == 0;
+}
+
+auto storage::next_sample_id() const noexcept -> sample_id {
+  kphp::log::assertion(is_valid_sample_id(m_active_sample));
+  return static_cast<sample_id>((m_active_sample + 1) % SAMPLE_COUNT);
 }
 
 auto storage::allocator() noexcept -> kphp::memory::pool_allocator& {
@@ -675,33 +719,31 @@ auto storage::has_enough_memory(std::initializer_list<size_t> allocations) noexc
     }
     required_bytes += aligned_bytes;
   }
-  const auto usage{memory_usage()};
-  return usage.m_used < usage.m_oom_threshold && required_bytes < usage.m_oom_threshold - usage.m_used && resource().is_enough_memory_for(required_bytes);
+  return resource().is_enough_memory_for(required_bytes);
 }
 
-auto storage::begin_update(bool copy_active_sample, sync_size_hints_ref size_hints) noexcept -> std::optional<editor> {
+auto storage::begin_update(bool copy_active_sample, sync_size_hints_ref size_hints) noexcept -> std::expected<editor, update_error> {
   kphp::log::assertion(!m_update_in_progress);
-  kphp::log::assertion(is_valid_sample_id(m_active_sample));
+  if (!has_update_slot()) {
+    return std::unexpected{update_error::sample_busy};
+  }
   reclaim_retired_samples();
 
   if (copy_active_sample) {
     constexpr auto max_node_size{map_type::allocator_type::max_value_type_size()};
     const auto active_size{m_state->m_samples[m_active_sample].m_values.size()};
     if (active_size > std::numeric_limits<size_t>::max() / max_node_size) [[unlikely]] {
-      return std::nullopt;
+      return std::unexpected{update_error::not_enough_memory};
     }
     const auto required_size{active_size * max_node_size};
     if (!has_enough_memory({required_size})) [[unlikely]] {
-      return std::nullopt;
+      return std::unexpected{update_error::not_enough_memory};
     }
   }
 
-  const auto destination{static_cast<sample_id>((m_active_sample + 1) % SAMPLE_COUNT)};
+  const auto destination{next_sample_id()};
   const auto& sample{m_state->m_samples[destination]};
-  if (sample.m_readers != 0 || sample.m_retired) {
-    return std::nullopt;
-  }
-
+  kphp::log::assertion(!sample.m_retired);
   kphp::log::assertion(sample.m_values.empty());
   kphp::log::assertion(sample.m_retired_allocations.empty());
   m_update_in_progress = true;
@@ -761,7 +803,7 @@ auto storage::reclaim_retired_samples() noexcept -> void {
   kphp::log::assertion(is_valid_sample_id(m_active_sample));
   with_storage_allocator([this] noexcept {
     const auto active{m_active_sample};
-    for (auto id{static_cast<sample_id>((active + 1) % SAMPLE_COUNT)}; id != active; id = static_cast<sample_id>((id + 1) % SAMPLE_COUNT)) {
+    for (auto id{next_sample_id()}; id != active; id = static_cast<sample_id>((id + 1) % SAMPLE_COUNT)) {
       const auto& sample{m_state->m_samples[id]};
       if (!sample.m_retired) {
         continue;

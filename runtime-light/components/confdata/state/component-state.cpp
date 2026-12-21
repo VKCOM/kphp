@@ -24,6 +24,15 @@ auto ComponentState::parse_confdata_piece_memory_size_arg(std::string_view value
   m_confdata_piece_memory_size = parsed;
 }
 
+auto ComponentState::parse_confdata_max_pieces_arg(std::string_view value_view) noexcept -> void {
+  size_t parsed{};
+  const auto [end, error]{std::from_chars(value_view.begin(), value_view.end(), parsed)};
+  if (value_view.empty() || error != std::errc{} || end != value_view.end() || parsed == 0) [[unlikely]] {
+    kphp::log::error("{} must be a positive integer, got '{}'", CONFDATA_MAX_PIECES_ARG, value_view);
+  }
+  m_confdata_max_pieces = parsed;
+}
+
 auto ComponentState::parse_confdata_oom_handling_size_arg(std::string_view value_view) noexcept -> void {
   size_t parsed{};
   const auto [end, error]{std::from_chars(value_view.begin(), value_view.end(), parsed)};
@@ -98,6 +107,8 @@ auto ComponentState::parse_args() noexcept -> void {
 
     if (key_view == CONFDATA_PIECE_MEMORY_SIZE_ARG) {
       parse_confdata_piece_memory_size_arg(value_view);
+    } else if (key_view == CONFDATA_MAX_PIECES_ARG) {
+      parse_confdata_max_pieces_arg(value_view);
     } else if (key_view == CONFDATA_OOM_HANDLING_SIZE_ARG) {
       parse_confdata_oom_handling_size_arg(value_view);
     } else if (key_view == CONFDATA_PROXY_ACTOR_NAME_ARG) {
