@@ -60,7 +60,7 @@ public:
   size_t m_initial_instance_memory_size{DEFAULT_INIT_INSTANCE_ALLOCATOR_SIZE};
   size_t m_min_instance_extra_memory_size{DEFAULT_MIN_INSTANCE_EXTRA_MEMORY_SIZE};
 
-  // The metric families are registered and their series are bound here, at component
+  // The metric families and their series are registered here, at component
   // initialization: the metrics are component-scoped, all instances write the same series.
   kphp::confdata::metrics::events m_events_metrics;
   kphp::confdata::metrics::capacity m_capacity_metrics;
