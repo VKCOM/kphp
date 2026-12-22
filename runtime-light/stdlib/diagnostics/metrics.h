@@ -49,9 +49,9 @@ make_k2_metric_labels(std::initializer_list<std::pair<std::string_view, std::str
 // On a registration failure the error is reported once and the family
 // becomes invalid — all its senders are no-ops.
 //
-// The senders write through a pre-bound series descriptor, so a send is a single FFI call
-// without any string work. Every series is bound at component initialization, so the set
-// of series of a metric is fixed after initialization.
+// The senders write through a pre-registered series descriptor, so a send is a single FFI
+// call without any string work. Every series is registered at component initialization,
+// so the set of series of a metric is fixed after initialization.
 // `timestamp` is the wall-clock time of the sample; the default `k2::SystemTime{}` means "now"
 // (the k2-node substitutes the current time).
 
@@ -96,12 +96,12 @@ public:
       return gauge_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
     }
     auto k2_labels{impl::make_k2_metric_labels(labels)};
-    auto bound{k2::metrics_bind(m_metric, k2_labels)};
-    if (!bound) [[unlikely]] {
-      kphp::log::warning("failed to bind a series of gauge {}: error -> {}", m_metric, bound.error());
+    auto registered{k2::metrics_register_series(m_metric, k2_labels)};
+    if (!registered) [[unlikely]] {
+      kphp::log::warning("failed to register a series of gauge {}: error -> {}", m_metric, registered.error());
       return gauge_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
     }
-    return gauge_sender{*bound};
+    return gauge_sender{*registered};
   }
 };
 
@@ -150,12 +150,12 @@ public:
       return counter_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
     }
     auto k2_labels{impl::make_k2_metric_labels(labels)};
-    auto bound{k2::metrics_bind(m_metric, k2_labels)};
-    if (!bound) [[unlikely]] {
-      kphp::log::warning("failed to bind a series of counter {}: error -> {}", m_metric, bound.error());
+    auto registered{k2::metrics_register_series(m_metric, k2_labels)};
+    if (!registered) [[unlikely]] {
+      kphp::log::warning("failed to register a series of counter {}: error -> {}", m_metric, registered.error());
       return counter_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
     }
-    return counter_sender{*bound};
+    return counter_sender{*registered};
   }
 };
 
@@ -202,12 +202,12 @@ public:
       return histogram_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
     }
     auto k2_labels{impl::make_k2_metric_labels(labels)};
-    auto bound{k2::metrics_bind(m_metric, k2_labels)};
-    if (!bound) [[unlikely]] {
-      kphp::log::warning("failed to bind a series of histogram {}: error -> {}", m_metric, bound.error());
+    auto registered{k2::metrics_register_series(m_metric, k2_labels)};
+    if (!registered) [[unlikely]] {
+      kphp::log::warning("failed to register a series of histogram {}: error -> {}", m_metric, registered.error());
       return histogram_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
     }
-    return histogram_sender{*bound};
+    return histogram_sender{*registered};
   }
 };
 

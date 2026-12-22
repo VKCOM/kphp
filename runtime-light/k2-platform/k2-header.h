@@ -1988,65 +1988,152 @@ struct MetricLabel {
 };
 
 /**
- * Metrics: a component registers each metric once at component
- * initialization and then updates it through descriptors.
+ * Component metrics can be collected using the K2 API.
  *
- * The registration fixes the metric name, its kind and its label schema
- * (the set of label names; values are supplied per series). There is one
- * registration function per kind; only the histogram registration
- * carries kind options (explicit bucket boundaries).
- *
- * Updates go through bound series: `k2_metrics_bind` fixes a series (a
- * set of `(name, value)` label pairs) and returns a series descriptor;
- * the `k2_metrics_<kind>_*` functions then take just the series
- * descriptor, the value and a timestamp — the hot path without any
- * per-write string work. Every series is bound at component
- * initialization, so the set of series of a metric is fixed after
- * initialization; there is no per-update label path.
- *
- * Contract (shared by all kinds):
- *   - registration and binding are available only during component
- *     initialization (`k2_create_component`/`k2_init_component`); the
- *     update functions are available from `k2_create_component`
- *     onwards — at component initialization, at instance initialization
- *     and while serving requests; calls from image-level entry points
- *     (`k2_describe`, `k2_create_image`/`k2_init_image`) fail with
- *     `EINVAL`, as do registration and binding outside component
- *     initialization;
- *   - buckets are explicit upper boundaries; `buckets_size == 0`
- *     registers a histogram with a default bucket layout;
- *   - descriptors are valid for the component's whole lifetime; there
- *     is no unregistration; a component is expected to register each
- *     metric once — a duplicate registration is not rejected by
- *     itself, but one conflicting with the existing metric (a
- *     different kind, label schema or buckets) may fail with
- *     `EINVAL`, depending on the monitoring system;
- *   - `timestamp_ns` is nanoseconds since epoch; `0` means "now" (the
- *     k2-node substitutes the current time);
- *   - a kind mismatch (e.g. `k2_metrics_gauge_set` on a counter series)
- *     is rejected with `EINVAL`, as is an unknown descriptor.
- *
- * @param `md`/`sd` The metric/series descriptor: the registration
- * functions and `k2_metrics_bind` take an out-pointer receiving the
- * descriptor (0 on failure); `k2_metrics_bind` and the update functions
- * take the descriptor itself.
- * @param `name_ptr` A pointer to the metric name (valid UTF-8).
- * @param `name_size` The size of the metric name.
- * @param `labels_ptr` (registration) A pointer to an array of label
- * names (the metric's label schema); (bind) a pointer to an array of
- * the `(name, value)` label pairs of the series.
- * @param `labels_size` The size of the `labels_ptr` array.
- * @param `buckets_ptr` A pointer to an array of buckets.
- * @param `buckets_size` The size of the array of buckets.
- * @return returns 0 if everything is fine, otherwise error code
+ * Each metric series must be defined during the component initialization.
  */
-int32_t k2_metrics_register_counter(uint64_t* md, const char* name_ptr, size_t name_size, const struct MetricLabelName* labels_ptr, size_t labels_size);
-int32_t k2_metrics_register_gauge(uint64_t* md, const char* name_ptr, size_t name_size, const struct MetricLabelName* labels_ptr, size_t labels_size);
+
+/**
+ * Registers counter metric.
+ *
+ * @param `md` Return argument. On success (return code is 0), contains metric
+ *              descriptor. Set to 0 on error.
+ * @param `name_ptr` Pointer to the metric name. Should be valid UTF-8.
+ * @param `name_size` Size of the metric name in bytes.
+ * @param `label_names_ptr` Pointer to an array of label names (the metric's label
+ *              schema).
+ * @param `label_names_size` Size of the array of label names.
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => called outside the component initialization, or invalid input
+ *             (for example, the name or the label schema is not accepted by
+ *             the metrics system), or the name is already registered with
+ *             a conflicting schema.
+ * `EIO`    => the metrics system failed to register the metric.
+ */
+int32_t k2_metrics_register_counter(uint64_t* md, const char* name_ptr, size_t name_size, const struct MetricLabelName* label_names_ptr,
+                                    size_t label_names_size);
+
+/**
+ * Registers gauge metric.
+ *
+ * @param `md` Return argument. On success (return code is 0), contains metric
+ *              descriptor. Set to 0 on error.
+ * @param `name_ptr` Pointer to the metric name. Should be valid UTF-8.
+ * @param `name_size` Size of the metric name in bytes.
+ * @param `label_names_ptr` Pointer to an array of label names (the metric's label
+ *              schema).
+ * @param `label_names_size` Size of the array of label names.
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => called outside the component initialization, or invalid input
+ *             (for example, the name or the label schema is not accepted by
+ *             the metrics system), or the name is already registered with
+ *             a conflicting schema.
+ * `EIO`    => the metrics system failed to register the metric.
+ */
+int32_t k2_metrics_register_gauge(uint64_t* md, const char* name_ptr, size_t name_size, const struct MetricLabelName* label_names_ptr, size_t label_names_size);
+
+/**
+ * Registers histogram metric.
+ *
+ * @param `md` Return argument. On success (return code is 0), contains metric
+ *              descriptor. Set to 0 on error.
+ * @param `name_ptr` Pointer to the metric name. Should be valid UTF-8.
+ * @param `name_size` Size of the metric name in bytes.
+ * @param `buckets_ptr` Pointer to an array of explicit upper bucket
+ *              boundaries.
+ * @param `buckets_size` Size of the array of buckets; `0` selects a default
+ *              bucket layout.
+ * @param `label_names_ptr` Pointer to an array of label names (the metric's label
+ *              schema).
+ * @param `label_names_size` Size of the array of label names.
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => called outside the component initialization, or invalid input
+ *             (for example, the name or the label schema is not accepted by
+ *             the metrics system), or the name is already registered with
+ *             a conflicting schema.
+ * `EIO`    => the metrics system failed to register the metric.
+ */
 int32_t k2_metrics_register_histogram(uint64_t* md, const char* name_ptr, size_t name_size, const double* buckets_ptr, size_t buckets_size,
-                                      const struct MetricLabelName* labels_ptr, size_t labels_size);
-int32_t k2_metrics_bind(uint64_t* sd, uint64_t md, const struct MetricLabel* labels_ptr, size_t labels_size);
+                                      const struct MetricLabelName* label_names_ptr, size_t label_names_size);
+
+/**
+ * Registers a metric series.
+ *
+ * @param `sd` Return argument. On success (return code is 0), contains series
+ *              descriptor. Set to 0 on error.
+ * @param `md` Metric descriptor.
+ * @param `labels_ptr` Pointer to an array of the `(name, value)` label pairs of the
+ *              series.
+ * @param `labels_size` Size of the array of label pairs.
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => called outside the component initialization, or invalid input
+ *             (for example, `md` is an unknown metric descriptor, or the label
+ *             pairs are not accepted by the metrics system).
+ * `EIO`    => the metrics system failed to register the series.
+ */
+int32_t k2_metrics_register_series(uint64_t* sd, uint64_t md, const struct MetricLabel* labels_ptr, size_t labels_size);
+
+/**
+ * Adds value to counter.
+ *
+ * @param `sd` Series descriptor.
+ * @param `value` Value to add.
+ * @param `timestamp_ns` Nanoseconds since UNIX epoch; `0` means "now".
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => invalid input (for example, `sd` is an unknown series descriptor
+ *             or belongs to a metric of a different kind, or `timestamp_ns` is
+ *             unrepresentable).
+ * `EIO`    => the metrics system failed to write the value.
+ */
 int32_t k2_metrics_counter_add(uint64_t sd, double value, uint64_t timestamp_ns);
+
+/**
+ * Sets gauge to value.
+ *
+ * @param `sd` Series descriptor.
+ * @param `value` Value to be set.
+ * @param `timestamp_ns` Nanoseconds since UNIX epoch; `0` means "now".
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => invalid input (for example, `sd` is an unknown series descriptor
+ *             or belongs to a metric of a different kind, or `timestamp_ns` is
+ *             unrepresentable).
+ * `EIO`    => the metrics system failed to write the value.
+ */
 int32_t k2_metrics_gauge_set(uint64_t sd, double value, uint64_t timestamp_ns);
+
+/**
+ * Observes histogram value.
+ *
+ * @param `sd` Series descriptor.
+ * @param `value` Value to observe.
+ * @param `timestamp_ns` Nanoseconds since UNIX epoch; `0` means "now".
+ *
+ * @return `0` on success. libc-like `errno` on error.
+ *
+ * Possible `errno`:
+ * `EINVAL` => invalid input (for example, `sd` is an unknown series descriptor
+ *             or belongs to a metric of a different kind, or `timestamp_ns` is
+ *             unrepresentable).
+ * `EIO`    => the metrics system failed to write the value.
+ */
 int32_t k2_metrics_histogram_observe(uint64_t sd, double value, uint64_t timestamp_ns);
 
 /**
