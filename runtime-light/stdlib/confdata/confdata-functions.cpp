@@ -38,23 +38,9 @@ auto f$confdata_get_value(const string& key) noexcept -> mixed {
     return {};
   }
 
-  const auto& confdata_st{kphp::confdata::instance_state::get()};
-  const auto views{kphp::confdata::split_key(key_view, confdata_st.wildcards())};
-  kphp::log::assertion(views.has_value());
-  const kphp::confdata::key_handles handles{*views};
-
-  const auto& values{confdata_st.values()};
-  const auto section_it{values.find(handles.section())};
-  if (section_it == values.end()) {
-    return {};
-  }
-  if (views->kind() == kphp::confdata::section_kind::simple_key) {
-    return section_it->second;
-  }
-
-  kphp::log::assertion(section_it->second.is_array());
-  if (const auto* value{section_it->second.as_array().find_value(handles.remainder())}; value != nullptr) {
-    return *value;
+  const auto& confdata_state{kphp::confdata::instance_state::get()};
+  if (const auto value{kphp::confdata::storage::find_value(confdata_state.values(), confdata_state.wildcards(), key_view)}; value) {
+    return value->get();
   }
   return {};
 }

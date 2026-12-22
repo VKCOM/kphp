@@ -15,10 +15,12 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 
 #include "runtime-common/stdlib/serialization/json-functions.h"
 #include "runtime-common/stdlib/serialization/serialize-functions.h"
@@ -28,6 +30,7 @@
 #include "runtime-light/coroutine/event.h"
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/coroutine/when-all.h"
+#include "runtime-light/coroutine/when-any.h"
 #include "runtime-light/k2-platform/k2-api.h"
 #include "runtime-light/stdlib/confdata/confdata-reader-lease.h"
 #include "runtime-light/stdlib/confdata/confdata-storage.h"
@@ -38,8 +41,9 @@
 
 namespace {
 
-constexpr auto CONFDATA_RETRY_INTERVAL{std::chrono::seconds{1}};
-constexpr auto CONFDATA_METRICS_INTERVAL{std::chrono::seconds{1}};
+constexpr auto CONFDATA_RETRY_INTERVAL{std::chrono::seconds{3}};
+constexpr auto CONFDATA_METRICS_INTERVAL{std::chrono::seconds{3}};
+constexpr auto CONFDATA_UPDATE_INTERVAL{std::chrono::seconds{3}};
 
 // Event decoding stays component-local: only the writer sees serialization
 // flags, while readers consume the already-decoded shared `mixed` values.
@@ -92,8 +96,14 @@ struct std::formatter<InstanceState::confdata_sync_error> {
     case stage::replay:
       stage_name = "snapshot replay";
       break;
+    case stage::snapshot_application:
+      stage_name = "snapshot event application";
+      break;
     case stage::shared_memory_publication:
       stage_name = "shared memory publication";
+      break;
+    case stage::piece_limit:
+      stage_name = "piece limit";
       break;
     }
     return std::format_to(ctx.out(), "{}: error -> {}", stage_name, error.m_code);
@@ -194,6 +204,14 @@ auto InstanceState::confdata_piece::storage() noexcept -> kphp::confdata::storag
   return m_storage;
 }
 
+auto InstanceState::confdata_piece::get_oom_mode() const noexcept -> oom_mode {
+  return m_oom_mode;
+}
+
+auto InstanceState::confdata_piece::set_oom_mode(oom_mode mode) noexcept -> void {
+  m_oom_mode = mode;
+}
+
 auto InstanceState::confdata_piece::shared_memory_name() const noexcept -> std::string_view {
   return m_shared_memory_name;
 }
@@ -225,7 +243,11 @@ auto InstanceState::erase_if_retired_and_unused(confdata_piece_list::iterator pi
   kphp::log::assertion(piece_it != m_confdata_pieces.end());
   // The last piece is current; all preceding pieces are retired
   if (piece_it != std::prev(m_confdata_pieces.end()) && !piece_it->has_readers()) {
+    const bool at_piece_limit{!can_create_piece()};
     m_confdata_pieces.erase(piece_it);
+    if (at_piece_limit) {
+      m_resync_ready.set();
+    }
   }
 }
 
@@ -257,14 +279,11 @@ auto InstanceState::metrics_loop() noexcept -> kphp::coro::task<> {
 
 auto InstanceState::report_events_metrics(uint64_t timestamp) noexcept -> void {
   const auto send{[timestamp](kphp::diagnostics::metric_sender& sender, uint64_t& counter) noexcept {
-    // FIXME: needs to be fixed in platform
-    // Zero counts currently abort the platform's metrics batch flush.
     if (counter == 0) {
       return;
     }
 
     const auto count{static_cast<uint32_t>(std::min<uint64_t>(counter, std::numeric_limits<uint32_t>::max()))};
-
     std::ignore = sender.send_count(count, timestamp)
                       .transform([&counter, count] noexcept { counter -= count; })
                       .or_else([](int32_t error) noexcept -> std::expected<void, int32_t> {
@@ -278,23 +297,20 @@ auto InstanceState::report_events_metrics(uint64_t timestamp) noexcept -> void {
 }
 
 auto InstanceState::report_update_failure_metrics(uint64_t timestamp) noexcept -> void {
-  for (size_t index{}; index < m_update_failure_counts.size(); ++index) {
-    auto& counter{m_update_failure_counts[index]};
-    // FIXME: needs to be fixed in platform
-    // Zero counts currently abort the platform's metrics batch flush.
+  std::ranges::for_each(std::views::zip(m_update_failure_metrics.m_failures, m_update_failure_counts), [timestamp](auto&& metric) noexcept {
+    auto& [sender, counter]{metric};
     if (counter == 0) {
-      continue;
+      return;
     }
 
     const auto count{static_cast<uint32_t>(std::min<uint64_t>(counter, std::numeric_limits<uint32_t>::max()))};
-    std::ignore = m_update_failure_metrics.m_failures[index]
-                      .send_count(count, timestamp)
+    std::ignore = sender.send_count(count, timestamp)
                       .transform([&counter, count] noexcept { counter -= count; })
                       .or_else([](int32_t error) noexcept -> std::expected<void, int32_t> {
                         kphp::log::warning("failed to report confdata update failure metrics: error -> {}", error);
                         return std::unexpected{error};
                       });
-  }
+  });
 
   std::ignore = m_update_failure_old_offset.transform([this, timestamp](auto old_offset) noexcept {
     return m_update_failure_metrics.m_old_offset.send_value(static_cast<double>(old_offset), timestamp)
@@ -373,19 +389,52 @@ auto InstanceState::serve_reader_lease(kphp::component::stream reader_stream) no
   co_await reader_disconnected;
 }
 
+auto InstanceState::can_create_piece() const noexcept -> bool {
+  return m_confdata_pieces.size() < m_component_state.m_confdata_max_pieces;
+}
+
+auto InstanceState::wait_for_soft_oom_recovery(const confdata_piece& piece, bool retry) noexcept -> kphp::coro::task<soft_oom_recovery> {
+  if (retry) {
+    co_await m_io_scheduler.schedule(CONFDATA_RETRY_INTERVAL);
+  }
+  while (piece.get_oom_mode() != confdata_piece::oom_mode::soft || !can_create_piece()) {
+    m_resync_ready.unset();
+    co_await m_resync_ready;
+    // Entering soft OOM can wake this coroutine from inside an update. Let the batch finish first.
+    co_await m_io_scheduler.schedule();
+  }
+  co_return soft_oom_recovery{};
+}
+
+auto InstanceState::enter_soft_oom(confdata_piece& piece) noexcept -> void {
+  if (piece.get_oom_mode() == confdata_piece::oom_mode::none) {
+    piece.set_oom_mode(confdata_piece::oom_mode::soft);
+    kphp::log::warning("confdata entered soft OOM, ignoring new keys until the current piece is replaced");
+    if (can_create_piece()) {
+      m_resync_ready.set();
+    }
+  }
+}
+
+auto InstanceState::enter_hard_oom(confdata_piece& piece) noexcept -> void {
+  piece.set_oom_mode(confdata_piece::oom_mode::hard);
+  kphp::log::warning("confdata entered hard OOM at offset {}; pausing incremental updates", m_pagination.m_offset);
+}
+
 auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept -> kphp::coro::task<std::expected<void, confdata_sync_error>> {
+  // Only the writer creates pieces. Readers can free slots while the snapshot is fetched.
+  if (!can_create_piece()) [[unlikely]] {
+    co_return std::unexpected{confdata_sync_error{.m_stage = confdata_sync_error::stage::piece_limit, .m_code = k2::errno_eagain}};
+  }
+
   kphp::log::debug("starting sync: actor -> {}", confdata_proxy_actor);
   // kPHP scans the encoded snapshot before materializing it so wildcard arrays
   // can reserve sufficient capacity before insertion. Retain the paginated
   // proxy responses and replay those same bytes after collecting size hints.
   kphp::confdata::storage::sync_size_hints size_hints{};
-
   auto snapshot{co_await kphp::confdata::sync(confdata_proxy_actor, [&size_hints](std::span<const tl::confdata::KeyValuePair> events) noexcept {
-    for (const auto& event : events) {
-      if (!event.inner.value.value.empty()) {
-        size_hints.add(event.inner.key.value);
-      }
-    }
+    static constexpr auto NOT_EMPTY_EVENT{[](const auto& event) noexcept { return !event.inner.value.value.empty(); }};
+    std::ranges::for_each(events | std::views::filter(NOT_EMPTY_EVENT), [&size_hints](const auto& event) noexcept { size_hints.add(event.inner.key.value); });
     return true;
   })};
   if (!snapshot) [[unlikely]] {
@@ -394,12 +443,7 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
   }
   size_hints.finish();
 
-  size_t encoded_bytes{};
-  for (const auto& page : snapshot->m_pages) {
-    encoded_bytes += page.size();
-  }
-  kphp::log::debug("snapshot fetched: pages -> {}, encoded bytes -> {}, offset -> {}", snapshot->m_pages.size(), encoded_bytes,
-                   snapshot->m_pagination.m_offset);
+  kphp::log::debug("snapshot fetched: pages -> {}, offset -> {}", snapshot->m_pages.size(), snapshot->m_pagination.m_offset);
   // A separate one-node list owns the unpublished piece and later permits a
   // zero-allocation transfer into the registry.
   confdata_piece_list pending_piece{};
@@ -409,27 +453,38 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
     co_return std::unexpected{created_piece.error()};
   }
   auto& piece{**created_piece};
+  auto& storage{piece.storage()};
+  if (check_memory_usage(piece, /*loading_snapshot=*/true)) [[unlikely]] {
+    co_return std::unexpected{confdata_sync_error{.m_stage = confdata_sync_error::stage::oom_threshold, .m_code = k2::errno_enomem}};
+  }
 
-  auto sync_editor{piece.storage().start_sync(size_hints)};
-  const auto replay_result{kphp::confdata::replay(
-      std::move(snapshot->m_pages), [this, &storage = piece.storage(), &sync_editor](std::span<const tl::confdata::KeyValuePair> events) noexcept {
-        return apply_events(storage, sync_editor, events);
-      })};
-  if (!replay_result) [[unlikely]] {
-    sync_editor.cancel();
+  std::optional<kphp::confdata::storage::editor> sync_editor{storage.start_sync(size_hints)};
+  std::expected<void, kphp::confdata::update_error> batch_result{};
+  const auto replay_page{[this, &piece, &sync_editor, &batch_result](std::span<const tl::confdata::KeyValuePair> events) noexcept {
+    batch_result = apply_events(piece, sync_editor, events, /*loading_snapshot=*/true);
+    return batch_result.has_value();
+  }};
+  if (const auto replay_result{kphp::confdata::replay(std::move(snapshot->m_pages), replay_page)}; !replay_result) [[unlikely]] {
+    if (!batch_result) {
+      const auto error{batch_result.error()};
+      if (error == kphp::confdata::update_error::not_enough_memory || error == kphp::confdata::update_error::soft_oom) {
+        co_return std::unexpected{confdata_sync_error{.m_stage = confdata_sync_error::stage::oom_threshold, .m_code = k2::errno_enomem}};
+      }
+      co_return std::unexpected{
+          confdata_sync_error{.m_stage = confdata_sync_error::stage::snapshot_application, .m_code = static_cast<int32_t>(std::to_underlying(error))}};
+    }
     co_return std::unexpected{
         confdata_sync_error{.m_stage = confdata_sync_error::stage::replay, .m_code = static_cast<int32_t>(std::to_underlying(replay_result.error()))}};
   }
-  sync_editor.commit();
+  sync_editor->commit();
 
-  const auto diagnostic_sample{piece.storage().acquire_active_sample()};
-  const auto diagnostic_sections{piece.storage().values(diagnostic_sample).size()};
-  piece.storage().release_sample(diagnostic_sample);
-  kphp::log::debug("snapshot committed: sample -> {}, sections -> {}, used bytes -> {}", diagnostic_sample, diagnostic_sections,
-                   piece.storage().memory_usage().m_used);
+  const auto diagnostic_sample{storage.acquire_active_sample()};
+  const auto diagnostic_sections{storage.values(diagnostic_sample).size()};
+  storage.release_sample(diagnostic_sample);
+  kphp::log::debug("snapshot committed: sample -> {}, sections -> {}, used bytes -> {}", diagnostic_sample, diagnostic_sections, storage.memory_usage().m_used);
   // A lease must keep resolving to its pinned piece even if another sync completes before the reader maps it.
   // Reject name collisions rather than replacing an allocation that an outstanding lease may still name.
-  if (const auto published{k2::shared_memory_publish(piece.shared_memory_name(), piece.storage().memory().data(), 0, true, false)}; !published) [[unlikely]] {
+  if (const auto published{k2::shared_memory_publish(piece.shared_memory_name(), storage.memory().data(), 0, true, false)}; !published) [[unlikely]] {
     co_return std::unexpected{
         confdata_sync_error{.m_stage = confdata_sync_error::stage::shared_memory_publication, .m_code = static_cast<int32_t>(published.error())}};
   }
@@ -449,22 +504,57 @@ auto InstanceState::perform_sync(std::string_view confdata_proxy_actor) noexcept
 
 auto InstanceState::service_loop() noexcept -> kphp::coro::task<> {
   const std::string_view confdata_proxy_actor{m_component_state.m_confdata_proxy_actor_name};
+  co_await sync_with_retry(confdata_proxy_actor);
+  m_warmup_status = InstanceState::warmup_status::done;
 
+  bool retry_soft_oom_recovery{};
   for (;;) {
-    if (!m_pagination.m_has_synced) {
+    auto& piece{m_confdata_pieces.back()};
+    const auto resync{
+        co_await kphp::coro::when_any(update_until_resync(confdata_proxy_actor, piece), wait_for_soft_oom_recovery(piece, retry_soft_oom_recovery))};
+    if (std::holds_alternative<soft_oom_recovery>(resync)) {
+      // Recover skipped keys from a fresh snapshot. Keep applying existing-key updates between attempts.
       const auto sync_result{co_await perform_sync(confdata_proxy_actor)};
-      if (!sync_result) [[unlikely]] {
+      retry_soft_oom_recovery = !sync_result;
+      if (!sync_result) {
         kphp::log::warning("failed to prepare a synchronized confdata shared-memory piece: {}; retrying", sync_result.error());
-        co_await m_io_scheduler.schedule(CONFDATA_RETRY_INTERVAL);
-        continue;
       }
-      m_warmup_status = InstanceState::warmup_status::done;
+    } else {
+      co_await sync_with_retry(confdata_proxy_actor);
+      retry_soft_oom_recovery = false;
     }
+  }
+}
 
-    auto update{co_await kphp::confdata::update(confdata_proxy_actor, m_pagination,
-                                                [this](std::span<const tl::confdata::KeyValuePair> events) noexcept { return perform_update(events); })};
-    // update returns only on error; m_pagination was advanced in place up to the last applied batch
-    kphp::log::assertion(!update.has_value());
+auto InstanceState::sync_with_retry(std::string_view confdata_proxy_actor) noexcept -> kphp::coro::task<> {
+  for (;;) {
+    const auto sync_result{co_await perform_sync(confdata_proxy_actor)};
+    if (sync_result) {
+      co_return;
+    }
+    if (sync_result.error().m_stage == confdata_sync_error::stage::piece_limit) {
+      kphp::log::warning("confdata resync is waiting for a piece slot (limit -> {})", m_component_state.m_confdata_max_pieces);
+      m_resync_ready.unset();
+      co_await m_resync_ready;
+      continue;
+    }
+    kphp::log::warning("failed to prepare a synchronized confdata shared-memory piece: {}; retrying", sync_result.error());
+    co_await m_io_scheduler.schedule(CONFDATA_RETRY_INTERVAL);
+  }
+}
+
+auto InstanceState::update_until_resync(std::string_view confdata_proxy_actor, confdata_piece& piece) noexcept -> kphp::coro::task<> {
+  for (;;) {
+    std::expected<void, kphp::confdata::update_error> batch_result{};
+    const auto update{co_await kphp::confdata::update(confdata_proxy_actor, m_pagination,
+                                                      [this, &piece, &batch_result](std::span<const tl::confdata::KeyValuePair> events) noexcept {
+                                                        batch_result = perform_update(piece, events);
+                                                        return batch_result.has_value();
+                                                      })};
+    if (update) {
+      co_await m_io_scheduler.schedule(CONFDATA_UPDATE_INTERVAL);
+      continue;
+    }
     kphp::log::assertion(std::to_underlying(update.error()) < m_update_failure_counts.size());
     ++m_update_failure_counts[std::to_underlying(update.error())];
 
@@ -474,59 +564,106 @@ auto InstanceState::service_loop() noexcept -> kphp::coro::task<> {
       [[fallthrough]];
     case kphp::confdata::subscribe_error::not_synced:
       // local version is too old: clean re-sync required
-      kphp::log::warning("confdata update failed: error -> {}, resyncing", std::to_underlying(update.error()));
-      m_pagination = {};
+      kphp::log::warning("confdata update requires a fresh snapshot: error -> {}", std::to_underlying(update.error()));
       break;
     case kphp::confdata::subscribe_error::transport:
     case kphp::confdata::subscribe_error::malformed_response:
       // pagination is still valid; the longpoll resumes from the last applied position
       kphp::log::warning("confdata update failed: error -> {}, retrying", std::to_underlying(update.error()));
-      break;
+      co_await m_io_scheduler.schedule(CONFDATA_RETRY_INTERVAL);
+      continue;
     case kphp::confdata::subscribe_error::batch_rejected:
-      // The rejected batch did not advance pagination or alter the active
-      // sample. Reset pagination so the next iteration takes the clean-sync
-      // path while the current piece keeps serving its readers.
-      kphp::log::warning("the current confdata shared-memory piece can't accept an update; resyncing");
-      m_pagination = {};
+      kphp::log::assertion(!batch_result);
+      if (batch_result.error() == kphp::confdata::update_error::not_enough_memory) {
+        enter_hard_oom(piece);
+        co_return;
+      }
+      if (batch_result.error() == kphp::confdata::update_error::sample_busy && !can_create_piece()) {
+        const auto& storage{piece.storage()};
+        while (!can_create_piece() && !storage.has_update_slot()) {
+          co_await m_io_scheduler.schedule(CONFDATA_RETRY_INTERVAL);
+        }
+        if (storage.has_update_slot()) {
+          continue; // retry from the last committed cursor
+        }
+      }
+      kphp::log::warning("the current confdata shared-memory piece cannot accept an update; resyncing");
       break;
     }
     co_await m_io_scheduler.schedule(CONFDATA_RETRY_INTERVAL);
+    co_return;
   }
 }
 
-auto InstanceState::apply_events(kphp::confdata::storage& storage, kphp::confdata::storage::editor& editor,
-                                 std::span<const tl::confdata::KeyValuePair> events) noexcept -> bool {
+auto InstanceState::check_memory_usage(confdata_piece& piece, bool loading_snapshot) noexcept -> std::optional<kphp::confdata::update_error> {
+  const auto usage{piece.storage().memory_usage()};
+  if (usage.m_used > usage.m_oom_threshold) {
+    return kphp::confdata::update_error::not_enough_memory;
+  }
+  if (usage.m_used > m_component_state.m_confdata_soft_oom_threshold) {
+    if (loading_snapshot) {
+      return kphp::confdata::update_error::soft_oom;
+    }
+    enter_soft_oom(piece);
+  }
+  return std::nullopt;
+}
 
+auto InstanceState::apply_events(confdata_piece& piece, std::optional<kphp::confdata::storage::editor>& editor,
+                                 std::span<const tl::confdata::KeyValuePair> events,
+                                 bool loading_snapshot) noexcept -> std::expected<void, kphp::confdata::update_error> {
+  auto& storage{piece.storage()};
+  const auto skip_new_key{[&piece, &storage, &editor](std::string_view key) noexcept {
+    return piece.get_oom_mode() == confdata_piece::oom_mode::soft && !(editor ? editor->contains_key(key) : storage.contains_active_key(key));
+  }};
   for (const auto& event : events) {
-    if (event.inner.key.value.size() > kphp::confdata::MAX_KEY_LENGTH) [[unlikely]] {
-      kphp::log::warning("confdata event key is too long and was ignored: size -> {}", event.inner.key.value.size());
+    const auto key{event.inner.key.value};
+    if (key.size() > kphp::confdata::MAX_KEY_LENGTH) [[unlikely]] {
+      kphp::log::warning("confdata event key is too long and was ignored: size -> {}", key.size());
       continue;
     }
-    const auto applied{event.inner.value.value.empty() ? (++m_delete_events_count, editor.erase(event.inner.key.value))
-                                                       : (++m_update_events_count, editor.upsert(event.inner.key.value, event.inner.value.value.size(),
-                                                                                                 [&event] noexcept { return decode_value(event.inner); }))};
+    if (!editor && !skip_new_key(key)) {
+      auto started{storage.start_update()};
+      if (!started) [[unlikely]] {
+        return std::unexpected{started.error()};
+      }
+      editor.emplace(std::move(*started));
+      if (const auto error{check_memory_usage(piece, loading_snapshot)}; error) [[unlikely]] {
+        return std::unexpected{*error};
+      }
+    }
+    const auto value{event.inner.value.value};
+    if (skip_new_key(key)) {
+      // Like legacy kPHP, preflight the value even when soft OOM skips the insertion.
+      if (!value.empty() && !storage.has_enough_memory_for_value(value.size())) [[unlikely]] {
+        return std::unexpected{kphp::confdata::update_error::not_enough_memory};
+      }
+      continue;
+    }
+    const auto applied{value.empty() ? (++m_delete_events_count, editor->erase(key))
+                                     : (++m_update_events_count, editor->upsert(key, value.size(), [&event] noexcept { return decode_value(event.inner); }))};
     if (!applied) [[unlikely]] {
       const auto usage{storage.memory_usage()};
-      kphp::log::warning("not enough confdata shared memory to apply event: key -> {}, used -> {}, threshold -> {}, capacity -> {}", event.inner.key.value,
-                         usage.m_used, usage.m_oom_threshold, usage.m_capacity);
-      return false;
+      kphp::log::warning("not enough confdata shared memory to apply event: key -> {}, used -> {}, threshold -> {}, capacity -> {}", key, usage.m_used,
+                         usage.m_oom_threshold, usage.m_capacity);
+      return std::unexpected{applied.error()};
+    }
+    if (const auto error{check_memory_usage(piece, loading_snapshot)}; error) [[unlikely]] {
+      return std::unexpected{*error};
     }
   }
-  return true;
+  return {};
 }
 
-auto InstanceState::perform_update(std::span<const tl::confdata::KeyValuePair> events) noexcept -> bool {
-  kphp::log::assertion(!m_confdata_pieces.empty());
-  auto& storage{m_confdata_pieces.back().storage()};
-  auto editor{storage.start_update()};
-  if (!editor) [[unlikely]] {
-    return false;
+auto InstanceState::perform_update(confdata_piece& piece,
+                                   std::span<const tl::confdata::KeyValuePair> events) noexcept -> std::expected<void, kphp::confdata::update_error> {
+  if (const auto error{check_memory_usage(piece, /*loading_snapshot=*/false)}; error) [[unlikely]] {
+    return std::unexpected{*error};
   }
-  if (!apply_events(storage, *editor, events)) [[unlikely]] {
-    return false;
-  }
-  if (editor->changed()) {
+  std::optional<kphp::confdata::storage::editor> editor;
+  const auto applied{apply_events(piece, editor, events, /*loading_snapshot=*/false)};
+  if (applied && editor && editor->changed()) {
     editor->commit();
   }
-  return true;
+  return applied;
 }
