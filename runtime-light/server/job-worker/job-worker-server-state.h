@@ -9,15 +9,14 @@
 
 #include "common/mixin/not_copyable.h"
 #include "runtime-light/coroutine/event.h"
+#include "runtime-light/stdlib/job-worker/job-worker-reply.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
-#include "runtime-light/streams/stream.h"
 
 struct JobWorkerServerInstanceState final : private vk::not_copyable {
-  std::optional<kphp::component::stream> stream;
+  kphp::jw::reply::state reply;
   class_instance<C$KphpJobWorkerRequest>* request{};
   std::optional<kphp::coro::event> job_done;
   std::optional<std::chrono::steady_clock::time_point> start_time;
-  bool no_reply{};
 
   JobWorkerServerInstanceState() noexcept = default;
 

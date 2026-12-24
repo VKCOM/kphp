@@ -14,6 +14,7 @@ prepend(
   file/resource.cpp
   fork/fork-storage.cpp
   job-worker/job-worker-api.cpp
+  job-worker/job-worker-impl.cpp
   output/output-buffer.cpp
   output/print-functions.cpp
   rpc/rpc-api.cpp

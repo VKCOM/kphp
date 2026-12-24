@@ -22,7 +22,8 @@
 #include "runtime-light/server/job-worker/job-worker-server-state.h"
 #include "runtime-light/server/job-worker/metrics.h"
 #include "runtime-light/stdlib/diagnostics/logs.h"
-#include "runtime-light/stdlib/job-worker/job-worker-api.h"
+#include "runtime-light/stdlib/job-worker/job-worker-impl.h"
+#include "runtime-light/stdlib/job-worker/job-worker-reply.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
 #include "runtime-light/stdlib/time/time-functions.h"
 #include "runtime-light/tl/tl-core.h"
@@ -43,6 +44,12 @@ kphp::coro::task<job_done_marker> wait_for_job_done(kphp::coro::event& job_done)
 kphp::coro::task<job_timeout_marker> wait_for_job_timeout(std::chrono::milliseconds timeout) noexcept {
   co_await kphp::coro::io_scheduler::get().schedule(timeout);
   co_return job_timeout_marker{};
+}
+
+void signal_job_done() noexcept {
+  auto& state{JobWorkerServerInstanceState::get()};
+  kphp::log::assertion(state.job_done.has_value());
+  state.job_done->set();
 }
 
 } // namespace
@@ -70,10 +77,9 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
                      sizeof(class_instance<C$KphpJobWorkerRequest>));
     return;
   }
-  state.stream.emplace(std::move(request_stream));
+  state.reply.emplace<reply::pending>(std::move(request_stream));
   state.request = reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(const_cast<std::byte*>(shared_memory->data())); // NOLINT(performance-no-int-to-ptr)
   state.job_done.emplace();
-  state.no_reply = invoke_request.no_reply.value;
 
   if (invoke_request.shared_memory_piece_is_external.value) {
     const auto common_piece{state.request->get()->get_shared_memory_piece()};
@@ -96,8 +102,9 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     }
   }
 
-  if (state.no_reply) {
-    state.stream.reset();
+  if (invoke_request.no_reply.value) {
+    // Replacing reply::pending also closes its stream, letting the client release its reference to the request.
+    state.reply.emplace<reply::not_requested>();
   }
 
   // keep JOB_ID for compatibility with scripts that use its presence to detect job worker execution
@@ -116,33 +123,31 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
     }
 
     kphp::log::warning("job worker timeout: class -> {}, timeout -> {}ms", state.request->get_class(), timeout.count());
-    // wait for the error response cleanup before exiting, otherwise the client may not acquire the published response in time
+    // Keep the published response alive until the client closes the stream.
     auto exit{vk::final_action{[]() noexcept {
       kphp::jw::metrics::report_total_time();
       kphp::jw::metrics::report_request_error("timeout");
       k2::exit(1);
     }}};
-    co_await kphp::jw::send_error_response(JobWorkerError::timeout_error, "job worker timeout");
+
+    co_await finish_reply_or_send_error(reply_error::timeout());
   }(timeout));
 }
 
-kphp::coro::task<> handle_exception(const char* message) noexcept {
+kphp::coro::task<> handle_exception(std::string_view message) noexcept {
   if (InstanceState::get().instance_kind() != instance_kind::job_server) {
     co_return;
   }
 
-  co_await send_error_response(JobWorkerError::exception_error, message);
+  signal_job_done();
+  co_await finish_reply_or_send_error(reply_error::exception(message));
   metrics::report_total_time();
   metrics::report_request_error("exception");
 }
 
 kphp::coro::task<> finalize_server() noexcept {
-  // waiting for the client to receive the response must not count towards the job timeout
-  // this wait is outside the worker's control
-  auto& state{JobWorkerServerInstanceState::get()};
-  kphp::log::assertion(state.job_done.has_value());
-  state.job_done->set();
-  co_await send_error_response(JobWorkerError::nothing_replied_error, "nothing replied");
+  signal_job_done();
+  co_await finish_reply_or_send_error(reply_error::nothing_replied());
   metrics::report_total_time();
 }
 

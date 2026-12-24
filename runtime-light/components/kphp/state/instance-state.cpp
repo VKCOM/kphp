@@ -70,7 +70,8 @@ void InstanceState::init_script_execution() noexcept {
             [](kphp::coro::task<> script_task) noexcept -> kphp::coro::task<> {
               co_await script_task;
               if (auto exception{std::move(ForkInstanceState::get().current_info().get().thrown_exception)}; !exception.is_null()) [[unlikely]] {
-                co_await kphp::jw::handle_exception(exception.get()->$message.c_str());
+                const auto& message{exception.get()->$message};
+                co_await kphp::jw::handle_exception(std::string_view{message.c_str(), message.size()});
                 kphp::log::error("unhandled exception {}", std::move(exception));
               }
             },
