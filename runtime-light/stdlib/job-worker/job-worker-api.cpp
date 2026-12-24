@@ -20,6 +20,7 @@ Optional<int64_t> f$kphp_job_worker_start(const class_instance<C$KphpJobWorkerRe
   return kphp::jw::start(request, timeout_s, /*no_reply=*/false);
 }
 
+// TODO: An early client exit can free the request's shared memory before the worker acquires it, even if this returns true.
 bool f$kphp_job_worker_start_no_reply(const class_instance<C$KphpJobWorkerRequest>& request, double timeout_s) noexcept {
   return kphp::jw::start(request, timeout_s, /*no_reply=*/true).has_value();
 }

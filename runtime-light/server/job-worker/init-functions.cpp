@@ -6,7 +6,6 @@
 
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -62,12 +61,13 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
 
   tl::K2InvokeJobWorkerRequest invoke_request{};
   tl::fetcher tlf{request};
-  if (!invoke_request.fetch(tlf)) [[unlikely]] {
+  if (!invoke_request.fetch(tlf) || tlf.remaining() != 0) [[unlikely]] {
     kphp::log::error("failed to decode a job worker request");
     return;
   }
 
-  const auto shared_memory{k2::shared_memory_get(kphp::jw::make_shared_memory_key(invoke_request.request_key_suffix.value))};
+  const auto request_key{format_shared_memory_key(shared_memory_kind::request, invoke_request.request_key)};
+  const auto shared_memory{k2::shared_memory_get(request_key)};
   if (!shared_memory.has_value()) [[unlikely]] {
     kphp::log::error("failed to retrieve a job worker request from shared memory: error code -> {}", shared_memory.error());
     return;
@@ -77,20 +77,16 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
                      sizeof(class_instance<C$KphpJobWorkerRequest>));
     return;
   }
-  state.reply.emplace<reply::pending>(std::move(request_stream));
-  state.request = reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(const_cast<std::byte*>(shared_memory->data())); // NOLINT(performance-no-int-to-ptr)
-  state.job_done.emplace();
+  auto* request_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(const_cast<std::byte*>(shared_memory->data()))};
+  if (request_wrapper->is_null()) [[unlikely]] {
+    kphp::log::error("job worker request is null");
+  }
 
-  if (invoke_request.shared_memory_piece_is_external.value) {
-    const auto common_piece{state.request->get()->get_shared_memory_piece()};
-    if (common_piece.is_null()) {
-      kphp::log::error("job worker request marked external shared memory piece, but the piece is null");
-      return;
-    }
-
-    // the request already points to the common piece, but the worker must acquire its own shared memory reference
-    // the platform keeps the acquired block alive until the worker exits
-    const auto common_memory{k2::shared_memory_get(kphp::jw::make_shared_memory_key(reinterpret_cast<uint64_t>(common_piece.get())))};
+  if (!invoke_request.common_piece_key.is_null()) {
+    // The sender may exit between the two lookups. Acquire the common block by key before
+    // touching its object, even to copy a class_instance and read its reference count.
+    const auto common_piece_key{format_shared_memory_key(shared_memory_kind::common_piece, invoke_request.common_piece_key)};
+    const auto common_memory{k2::shared_memory_get(common_piece_key)};
     if (!common_memory.has_value()) [[unlikely]] {
       kphp::log::error("failed to retrieve common job worker shared memory: error code -> {}", common_memory.error());
       return;
@@ -100,8 +96,16 @@ void init_server(kphp::component::stream&& request_stream, kphp::stl::vector<std
                        sizeof(class_instance<C$KphpJobWorkerSharedMemoryPiece>));
       return;
     }
+    const auto& common_piece{*reinterpret_cast<const class_instance<C$KphpJobWorkerSharedMemoryPiece>*>(common_memory->data())};
+    if (common_piece.is_null()) [[unlikely]] {
+      kphp::log::error("common job worker shared memory piece is null");
+    }
+    request_wrapper->get()->set_shared_memory_piece(common_piece);
   }
 
+  state.request = request_wrapper;
+  state.reply.emplace<reply::pending>(std::move(request_stream));
+  state.job_done.emplace();
   if (invoke_request.no_reply.value) {
     // Replacing reply::pending also closes its stream, letting the client release its reference to the request.
     state.reply.emplace<reply::not_requested>();

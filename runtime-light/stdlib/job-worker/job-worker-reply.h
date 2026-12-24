@@ -20,7 +20,7 @@ namespace kphp::jw::reply {
 struct not_requested final {};
 
 // If the client expects a reply, the job starts in pending. This state owns the stream while the worker
-// prepares the response. try_send_response() publishes it in shared memory and writes its key suffix
+// prepares the response. try_send_response() publishes it in shared memory and writes its key
 // to the stream as tl::K2InvokeJobWorkerResponse. Only a complete write moves the job to sent.
 // If publication or writing fails, the job stays in pending.
 struct pending final {

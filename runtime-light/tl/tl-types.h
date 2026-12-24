@@ -831,6 +831,29 @@ public:
 
 // ===== JOB WORKERS =====
 
+// The address identifies the block in its key. Only shared_memory_get provides a usable pointer.
+struct JobWorkerSharedMemoryKey final {
+  tl::u64 address{};
+  tl::u64 nonce{};
+
+  bool is_null() const noexcept {
+    return address.value == 0;
+  }
+
+  bool fetch(tl::fetcher& tlf) noexcept {
+    return address.fetch(tlf) && nonce.fetch(tlf) && (!is_null() || nonce.value == 0);
+  }
+
+  void store(tl::storer& tls) const noexcept {
+    address.store(tls);
+    nonce.store(tls);
+  }
+
+  constexpr size_t footprint() const noexcept {
+    return address.footprint() + nonce.footprint();
+  }
+};
+
 class K2JobWorkerResponse final {
   static constexpr uint32_t MAGIC = 0x3afb'3a08;
 

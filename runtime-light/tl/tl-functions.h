@@ -19,44 +19,44 @@ namespace tl {
 inline constexpr uint32_t K2_INVOKE_JOB_WORKER_MAGIC = 0x437d'7312;
 
 struct K2InvokeJobWorkerRequest final {
-  tl::f64 timeout{};
-  tl::u64 request_key_suffix{};
   tl::Bool no_reply{};
-  tl::Bool shared_memory_piece_is_external{};
+  tl::f64 timeout{};
+  tl::JobWorkerSharedMemoryKey request_key{};
+  tl::JobWorkerSharedMemoryKey common_piece_key{}; // All zeros when there is no separately published piece.
 
   bool fetch(tl::fetcher& tlf) noexcept {
     tl::magic magic{};
-    return magic.fetch(tlf) && magic.expect(K2_INVOKE_JOB_WORKER_MAGIC) && timeout.fetch(tlf) && request_key_suffix.fetch(tlf) && no_reply.fetch(tlf) &&
-           shared_memory_piece_is_external.fetch(tlf);
+    return magic.fetch(tlf) && magic.expect(K2_INVOKE_JOB_WORKER_MAGIC) && no_reply.fetch(tlf) && timeout.fetch(tlf) && request_key.fetch(tlf) &&
+           !request_key.is_null() && common_piece_key.fetch(tlf);
   }
 
   void store(tl::storer& tls) const noexcept {
     tl::magic{.value = K2_INVOKE_JOB_WORKER_MAGIC}.store(tls);
-    timeout.store(tls);
-    request_key_suffix.store(tls);
     no_reply.store(tls);
-    shared_memory_piece_is_external.store(tls);
+    timeout.store(tls);
+    request_key.store(tls);
+    common_piece_key.store(tls);
   }
 
   constexpr size_t footprint() const noexcept {
-    return tl::magic{.value = K2_INVOKE_JOB_WORKER_MAGIC}.footprint() + timeout.footprint() + request_key_suffix.footprint() + no_reply.footprint() +
-           shared_memory_piece_is_external.footprint();
+    return tl::magic{.value = K2_INVOKE_JOB_WORKER_MAGIC}.footprint() + no_reply.footprint() + timeout.footprint() + request_key.footprint() +
+           common_piece_key.footprint();
   }
 };
 
 struct K2InvokeJobWorkerResponse final {
-  tl::u64 response_key_suffix{};
+  tl::JobWorkerSharedMemoryKey response_key{};
 
   bool fetch(tl::fetcher& tlf) noexcept {
-    return response_key_suffix.fetch(tlf);
+    return response_key.fetch(tlf) && !response_key.is_null();
   }
 
   void store(tl::storer& tls) const noexcept {
-    response_key_suffix.store(tls);
+    response_key.store(tls);
   }
 
   constexpr size_t footprint() const noexcept {
-    return response_key_suffix.footprint();
+    return response_key.footprint();
   }
 };
 

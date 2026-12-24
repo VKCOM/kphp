@@ -94,10 +94,21 @@ std::optional<timeout_type> normalize_job_timeout(timeout_type timeout) noexcept
   return normalized;
 }
 
+uint64_t generate_nonce() noexcept {
+  uint64_t nonce{};
+  k2::os_rnd(sizeof(nonce), std::addressof(nonce));
+  return nonce;
+}
+
+struct published_instance final {
+  k2::shared_memory_owner memory;
+  tl::JobWorkerSharedMemoryKey key;
+};
+
 // shared memory layout: class_instance shell | inner data
 template<typename InstanceType>
-std::expected<k2::shared_memory_owner, instance_publish_error> deep_copy_and_publish_instance(const class_instance<InstanceType>& instance,
-                                                                                              bool publish_as_mut) noexcept {
+std::expected<published_instance, instance_publish_error> deep_copy_and_publish_instance(const class_instance<InstanceType>& instance, shared_memory_kind kind,
+                                                                                         uint64_t nonce) noexcept {
   if (instance.is_null()) {
     return std::unexpected{instance_publish_error::invalid_instance};
   }
@@ -132,14 +143,15 @@ std::expected<k2::shared_memory_owner, instance_publish_error> deep_copy_and_pub
   }
   std::construct_at(reinterpret_cast<instance_type*>(mem), std::move(instance_copy));
 
-  auto* wrapper{reinterpret_cast<instance_type*>(mem)}; // NOLINT(performance-no-int-to-ptr)
-  const auto key{make_shared_memory_key(reinterpret_cast<uint64_t>(wrapper->get()))};
-  if (auto publish_result{alloc_result->publish(key, 0, publish_as_mut, true)}; !publish_result.has_value()) [[unlikely]] {
+  const tl::JobWorkerSharedMemoryKey key{.address = {.value = reinterpret_cast<uint64_t>(mem)}, .nonce = {.value = nonce}};
+  const auto name{format_shared_memory_key(kind, key)};
+  const bool publish_as_mut{kind == shared_memory_kind::request};
+  if (auto publish_result{alloc_result->publish(name, 0, publish_as_mut, true)}; !publish_result.has_value()) [[unlikely]] {
     kphp::log::warning("failed to publish job worker shared memory: class -> {}, error code -> {}", instance.get_class(), publish_result.error());
     return std::unexpected{instance_publish_error::publish_failed};
   }
 
-  return std::move(*alloc_result);
+  return published_instance{.memory = std::move(*alloc_result), .key = key};
 }
 
 int64_t start_no_reply_task(kphp::component::stream stream, k2::shared_memory_owner request_memory) noexcept {
@@ -159,7 +171,7 @@ int64_t start_waiter_task(kphp::component::stream stream, k2::shared_memory_owne
     // the coroutine frame may outlive the completed waiter
     auto stream{std::move(_stream)};
 
-    std::array<std::byte, tl::K2InvokeJobWorkerResponse{}.footprint()> response_buffer{};
+    alignas(uint64_t) std::array<std::byte, tl::K2InvokeJobWorkerResponse{}.footprint()> response_buffer{};
     auto read_result{co_await kphp::forks::id_managed(stream.read(std::span<std::byte>{response_buffer}))};
     // the job worker holds its own reference to the request until it exits
     request_owner.reset();
@@ -169,11 +181,12 @@ int64_t start_waiter_task(kphp::component::stream stream, k2::shared_memory_owne
 
     tl::fetcher response_fetcher{std::span<const std::byte>{response_buffer}};
     tl::K2InvokeJobWorkerResponse tl_response{};
-    if (!tl_response.fetch(response_fetcher) || tl_response.response_key_suffix.value == 0) {
+    if (!tl_response.fetch(response_fetcher)) {
       co_return make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
     }
 
-    auto expected_result{k2::shared_memory_get(make_shared_memory_key(tl_response.response_key_suffix.value))};
+    const auto key{format_shared_memory_key(shared_memory_kind::response, tl_response.response_key)};
+    auto expected_result{k2::shared_memory_get(key)};
     if (!expected_result.has_value()) {
       co_return make_job_worker_error(JobWorkerError::nothing_replied_error, "invalid job worker response");
     }
@@ -197,12 +210,12 @@ int64_t start_waiter_task(kphp::component::stream stream, k2::shared_memory_owne
   return kphp::forks::start<class_instance<C$KphpJobWorkerResponse>>(std::move(waiter));
 }
 
-Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, timeout_type timeout, bool no_reply,
-                                       bool shared_memory_piece_is_external) noexcept {
+Optional<int64_t> start_one_job_worker(published_instance request, timeout_type timeout, bool no_reply,
+                                       tl::JobWorkerSharedMemoryKey common_piece_key = {}) noexcept {
   if (!job_workers_api_allowed()) {
     return false;
   }
-  if (request_memory.is_null()) {
+  if (request.memory.is_null()) {
     kphp::log::warning("can't send job: the request shared memory shouldn't be null");
     return false;
   }
@@ -214,18 +227,17 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, t
   }
   auto stream{std::move(*expected_stream)};
 
-  const auto& request_wrapper{*reinterpret_cast<const class_instance<C$KphpJobWorkerRequest>*>(request_memory.get())};
+  const auto& request_wrapper{*reinterpret_cast<const class_instance<C$KphpJobWorkerRequest>*>(request.memory.get())};
   if (request_wrapper.get() == nullptr) {
     kphp::log::warning("can't send job: the request object shouldn't be null");
     return false;
   }
-  const tl::K2InvokeJobWorkerRequest tl_request{.timeout = {.value = timeout.count()},
-                                                .request_key_suffix = {.value = reinterpret_cast<uint64_t>(request_wrapper.get())},
-                                                .no_reply = {.value = no_reply},
-                                                .shared_memory_piece_is_external = {.value = shared_memory_piece_is_external}};
+  const tl::K2InvokeJobWorkerRequest tl_request{
+      .no_reply = {.value = no_reply}, .timeout = {.value = timeout.count()}, .request_key = request.key, .common_piece_key = common_piece_key};
   tl::storer tls{tl_request.footprint()};
   tl_request.store(tls);
 
+  // We rely on being able to write the entire TL request to the stream in one non-blocking call.
   const auto write_result{stream.write_non_blocking(tls.view())};
   if (!write_result.has_value()) [[unlikely]] {
     kphp::log::warning("can't send job {}: failed to write request to stream, error code -> {}", request_wrapper.get_class(), write_result.error());
@@ -242,9 +254,9 @@ Optional<int64_t> start_one_job_worker(k2::shared_memory_owner request_memory, t
 
   // === *** ============================
   if (no_reply) {
-    return start_no_reply_task(std::move(stream), std::move(request_memory));
+    return start_no_reply_task(std::move(stream), std::move(request.memory));
   }
-  return start_waiter_task(std::move(stream), std::move(request_memory));
+  return start_waiter_task(std::move(stream), std::move(request.memory));
 }
 
 kphp::coro::task<> release_common_memory(array<Optional<int64_t>> job_ids, k2::shared_memory_owner common_shared_memory) noexcept {
@@ -261,9 +273,9 @@ kphp::coro::task<> release_common_memory(array<Optional<int64_t>> job_ids, k2::s
 
 reply::cleanup_task_or_error write_response(reply::pending& pending, const class_instance<C$KphpJobWorkerResponse>& response) noexcept {
   // === shared memory ============================
-  auto expected_response_shared_memory{deep_copy_and_publish_instance(response, false)};
-  if (!expected_response_shared_memory.has_value()) {
-    switch (expected_response_shared_memory.error()) {
+  auto published_response{deep_copy_and_publish_instance(response, shared_memory_kind::response, generate_nonce())};
+  if (!published_response.has_value()) {
+    switch (published_response.error()) {
     case instance_publish_error::invalid_instance:
       return std::unexpected{JobWorkerError::store_response_incorrect_call_error};
     case instance_publish_error::allocation_failed:
@@ -274,11 +286,11 @@ reply::cleanup_task_or_error write_response(reply::pending& pending, const class
   }
 
   // === stream ============================
-  auto* response_wrapper{reinterpret_cast<class_instance<C$KphpJobWorkerResponse>*>(expected_response_shared_memory->get())};
-  const tl::K2InvokeJobWorkerResponse tl_response{.response_key_suffix = {.value = reinterpret_cast<uint64_t>(response_wrapper->get())}};
+  const tl::K2InvokeJobWorkerResponse tl_response{.response_key = published_response->key};
   tl::storer tls{tl_response.footprint()};
   tl_response.store(tls);
 
+  // We rely on being able to write the entire TL response to the stream in one non-blocking call.
   const auto write_result{pending.stream.write_non_blocking(tls.view())};
   if (!write_result.has_value()) [[unlikely]] {
     kphp::log::warning("can't store job response {}: failed to write response to stream, error code -> {}", response.get_class(), write_result.error());
@@ -299,18 +311,18 @@ reply::cleanup_task_or_error write_response(reply::pending& pending, const class
     auto response_stream{std::move(_response_stream)};
     co_await kphp::coro::io_scheduler::get().poll(response_stream.descriptor(), kphp::coro::poll_op::close);
     response_shared_memory.reset();
-  }(std::move(pending.stream), std::move(*expected_response_shared_memory));
+  }(std::move(pending.stream), std::move(published_response->memory));
 }
 
 } // namespace
 
-kphp::stl::string<kphp::memory::script_allocator> make_shared_memory_key(uint64_t suffix) noexcept {
+kphp::stl::string<kphp::memory::script_allocator> format_shared_memory_key(shared_memory_kind kind, const tl::JobWorkerSharedMemoryKey& key) noexcept {
   static constexpr std::string_view PREFIX{"#job-worker/"};
-  static constexpr size_t SUFFIX_LENGTH{16};
-  kphp::stl::string<kphp::memory::script_allocator> key;
-  key.reserve(PREFIX.size() + SUFFIX_LENGTH);
-  std::format_to(std::back_inserter(key), "{}{:0{}x}", PREFIX, suffix, SUFFIX_LENGTH);
-  return key;
+  static constexpr size_t UINT64_HEX_DIGITS{16};
+  kphp::stl::string<kphp::memory::script_allocator> name;
+  name.reserve(PREFIX.size() + 1 + 1 + UINT64_HEX_DIGITS + 1 + UINT64_HEX_DIGITS);
+  std::format_to(std::back_inserter(name), "{}{}/{:016x}/{:016x}", PREFIX, std::to_underlying(kind), key.address.value, key.nonce.value);
+  return name;
 }
 
 // === Client =====================================================================================
@@ -328,12 +340,12 @@ Optional<int64_t> start(const class_instance<C$KphpJobWorkerRequest>& request, d
     return false;
   }
 
-  auto expected_request_memory{deep_copy_and_publish_instance(request, true)};
-  if (!expected_request_memory.has_value()) {
+  auto published_request{deep_copy_and_publish_instance(request, shared_memory_kind::request, generate_nonce())};
+  if (!published_request.has_value()) {
     return false;
   }
 
-  return start_one_job_worker(std::move(*expected_request_memory), *normalized_timeout, no_reply, false);
+  return start_one_job_worker(std::move(*published_request), *normalized_timeout, no_reply);
 }
 
 array<Optional<int64_t>> start_multi(const array<class_instance<C$KphpJobWorkerRequest>>& requests, double timeout_s) noexcept {
@@ -374,13 +386,14 @@ array<Optional<int64_t>> start_multi(const array<class_instance<C$KphpJobWorkerR
   }
 
   // === shared memory and stream ============================
-  k2::shared_memory_owner common_shared_memory{};
+  const auto batch_nonce{generate_nonce()};
+  published_instance common_piece{};
   if (!common_shared_memory_piece.is_null()) {
-    auto expected_common_memory{deep_copy_and_publish_instance(common_shared_memory_piece, false)};
-    if (!expected_common_memory.has_value()) {
+    auto published_common_piece{deep_copy_and_publish_instance(common_shared_memory_piece, shared_memory_kind::common_piece, batch_nonce)};
+    if (!published_common_piece.has_value()) {
       return {};
     }
-    common_shared_memory = std::move(*expected_common_memory);
+    common_piece = std::move(*published_common_piece);
   }
   bool any_job_started{};
   array<Optional<int64_t>> result{requests.size()};
@@ -394,27 +407,22 @@ array<Optional<int64_t>> start_multi(const array<class_instance<C$KphpJobWorkerR
     // restore the original request even if the copy fails
     auto original_shared_memory_piece{request_inner.get_shared_memory_piece()};
     request_inner.set_shared_memory_piece({});
-    auto expected_request_memory{deep_copy_and_publish_instance(request, true)};
+    auto published_request{deep_copy_and_publish_instance(request, shared_memory_kind::request, batch_nonce)};
     request_inner.set_shared_memory_piece(original_shared_memory_piece);
 
-    if (!expected_request_memory.has_value()) {
+    if (!published_request.has_value()) {
       result.set_value(it.get_key(), false);
       continue;
     }
 
-    if (!common_shared_memory.is_null()) {
-      // attach the same separately published common piece to every copied request
-      auto* copied_request{reinterpret_cast<class_instance<C$KphpJobWorkerRequest>*>(expected_request_memory->get())};
-      const auto& shared_memory_piece{*reinterpret_cast<const class_instance<C$KphpJobWorkerSharedMemoryPiece>*>(common_shared_memory.get())};
-      copied_request->get()->set_shared_memory_piece(shared_memory_piece);
-    }
-    const auto job_id{start_one_job_worker(std::move(*expected_request_memory), *timeout, false, !common_shared_memory.is_null())};
+    // Leave the copy detached. Each worker attaches the common piece after acquiring both blocks.
+    const auto job_id{start_one_job_worker(std::move(*published_request), *timeout, false, common_piece.key)};
     any_job_started = any_job_started || job_id.has_value();
     result.set_value(it.get_key(), job_id);
   }
 
-  if (any_job_started && !common_shared_memory.is_null()) {
-    kphp::log::assertion(kphp::coro::io_scheduler::get().spawn(release_common_memory(result, std::move(common_shared_memory))));
+  if (any_job_started && !common_piece.memory.is_null()) {
+    kphp::log::assertion(kphp::coro::io_scheduler::get().spawn(release_common_memory(result, std::move(common_piece.memory))));
   }
 
   return result;

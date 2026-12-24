@@ -13,6 +13,7 @@
 #include "runtime-light/coroutine/task.h"
 #include "runtime-light/stdlib/job-worker/job-worker-reply.h"
 #include "runtime-light/stdlib/job-worker/job-worker.h"
+#include "runtime-light/tl/tl-types.h"
 
 namespace kphp::jw {
 
@@ -33,7 +34,13 @@ struct reply_error final {
   }
 };
 
-kphp::stl::string<kphp::memory::script_allocator> make_shared_memory_key(uint64_t suffix) noexcept;
+enum class shared_memory_kind : char {
+  request = 'q',
+  common_piece = 'c',
+  response = 'r',
+};
+
+kphp::stl::string<kphp::memory::script_allocator> format_shared_memory_key(shared_memory_kind kind, const tl::JobWorkerSharedMemoryKey& key) noexcept;
 
 Optional<int64_t> start(const class_instance<C$KphpJobWorkerRequest>& request, double timeout_s, bool no_reply) noexcept;
 array<Optional<int64_t>> start_multi(const array<class_instance<C$KphpJobWorkerRequest>>& requests, double timeout_s) noexcept;
