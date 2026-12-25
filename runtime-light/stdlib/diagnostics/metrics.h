@@ -65,7 +65,7 @@ private:
   friend struct gauge_metric;
 
 public:
-  std::expected<void, int32_t> send_value(double value, k2::SystemTime timestamp = {}) const noexcept {
+  std::expected<void, int32_t> send_value(double value, const k2::SystemTime& timestamp = {}) const noexcept {
     if (m_series == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
       return {};
     }
@@ -115,14 +115,14 @@ private:
   friend struct counter_metric;
 
 public:
-  std::expected<void, int32_t> send_count(uint32_t count, k2::SystemTime timestamp = {}) const noexcept {
+  std::expected<void, int32_t> send_count(uint32_t count, const k2::SystemTime& timestamp = {}) const noexcept {
     if (m_series == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
       return {};
     }
     return k2::metrics_counter_add(m_series, static_cast<double>(count), timestamp.since_epoch_ns);
   }
 
-  std::expected<void, int32_t> send_increment(k2::SystemTime timestamp = {}) const noexcept {
+  std::expected<void, int32_t> send_increment(const k2::SystemTime& timestamp = {}) const noexcept {
     return send_count(1, timestamp);
   }
 };
@@ -169,7 +169,7 @@ private:
   friend struct histogram_metric;
 
 public:
-  std::expected<void, int32_t> send_observation(double value, k2::SystemTime timestamp = {}) const noexcept {
+  std::expected<void, int32_t> send_observation(double value, const k2::SystemTime& timestamp = {}) const noexcept {
     if (m_series == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
       return {};
     }
