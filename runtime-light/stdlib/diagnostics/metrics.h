@@ -83,7 +83,7 @@ private:
       : m_metric{metric} {}
 
 public:
-  static gauge_metric metric(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
+  static gauge_metric create(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
     auto k2_label_names{impl::make_k2_metric_label_names(label_names)};
     auto registered{k2::metrics_register_gauge(metric_name, k2_label_names)};
     if (!registered) [[unlikely]] {
@@ -137,7 +137,7 @@ private:
       : m_metric{metric} {}
 
 public:
-  static counter_metric metric(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
+  static counter_metric create(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
     auto k2_label_names{impl::make_k2_metric_label_names(label_names)};
     auto registered{k2::metrics_register_counter(metric_name, k2_label_names)};
     if (!registered) [[unlikely]] {
@@ -189,7 +189,7 @@ private:
 public:
   // `buckets` are the explicit upper (`le`) bucket boundaries (finite, strictly ascending);
   // empty registers a histogram without an explicit layout (the monitoring system assigns a default one).
-  static histogram_metric metric(std::string_view metric_name, std::span<const double> buckets, std::initializer_list<std::string_view> label_names) noexcept {
+  static histogram_metric create(std::string_view metric_name, std::span<const double> buckets, std::initializer_list<std::string_view> label_names) noexcept {
     auto k2_label_names{impl::make_k2_metric_label_names(label_names)};
     auto registered{k2::metrics_register_histogram(metric_name, buckets, k2_label_names)};
     if (!registered) [[unlikely]] {

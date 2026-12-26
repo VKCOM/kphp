@@ -16,8 +16,8 @@ namespace kphp::confdata::metrics {
 // component-scoped, every instance writes the same pre-registered series.
 struct capacity final {
   // The families are declared before the sender arrays: the senders register their series on initialization.
-  kphp::diagnostics::gauge_metric m_memory_metric{kphp::diagnostics::gauge_metric::metric("k2_kphp_confdata_memory", {"kind"})};
-  kphp::diagnostics::gauge_metric m_pieces_metric{kphp::diagnostics::gauge_metric::metric("k2_kphp_confdata_pieces", {"state"})};
+  kphp::diagnostics::gauge_metric m_memory_metric{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_memory", {"kind"})};
+  kphp::diagnostics::gauge_metric m_pieces_metric{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_pieces", {"state"})};
 
   std::array<kphp::diagnostics::gauge_sender, 4> m_memory{
       m_memory_metric.series({{"kind", "limit"}}),
@@ -32,7 +32,7 @@ struct capacity final {
 };
 
 struct events final {
-  kphp::diagnostics::counter_metric m_events_metric{kphp::diagnostics::counter_metric::metric("k2_kphp_confdata_events", {"kind"})};
+  kphp::diagnostics::counter_metric m_events_metric{kphp::diagnostics::counter_metric::create("k2_kphp_confdata_events", {"kind"})};
 
   std::array<kphp::diagnostics::counter_sender, 2> m_events{
       m_events_metric.series({{"kind", "update"}}),
@@ -41,8 +41,8 @@ struct events final {
 };
 
 struct update_failures final {
-  kphp::diagnostics::counter_metric m_failures_metric{kphp::diagnostics::counter_metric::metric("k2_kphp_confdata_update_fails", {"error"})};
-  kphp::diagnostics::gauge_metric m_old_offset_metric{kphp::diagnostics::gauge_metric::metric("k2_kphp_confdata_update_fails_old_offset", {})};
+  kphp::diagnostics::counter_metric m_failures_metric{kphp::diagnostics::counter_metric::create("k2_kphp_confdata_update_fails", {"error"})};
+  kphp::diagnostics::gauge_metric m_old_offset_metric{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_update_fails_old_offset", {})};
 
   std::array<kphp::diagnostics::counter_sender, 5> m_failures{
       m_failures_metric.series({{"error", "transport"}}),          m_failures_metric.series({{"error", "old_offset"}}),
