@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -25,9 +26,9 @@ inline kphp::stl::vector<k2::MetricLabelName, kphp::memory::script_allocator>
 make_k2_metric_label_names(std::initializer_list<std::string_view> label_names) noexcept {
   kphp::stl::vector<k2::MetricLabelName, kphp::memory::script_allocator> k2_label_names;
   k2_label_names.reserve(label_names.size());
-  for (std::string_view label_name : label_names) {
+  std::ranges::for_each(label_names, [&k2_label_names](auto label_name) noexcept {
     k2_label_names.emplace_back(k2::MetricLabelName{.ptr = label_name.data(), .size = label_name.size()});
-  }
+  });
   return k2_label_names;
 }
 
@@ -35,9 +36,10 @@ inline kphp::stl::vector<k2::MetricLabel, kphp::memory::script_allocator>
 make_k2_metric_labels(std::initializer_list<std::pair<std::string_view, std::string_view>> labels) noexcept {
   kphp::stl::vector<k2::MetricLabel, kphp::memory::script_allocator> k2_labels;
   k2_labels.reserve(labels.size());
-  for (const auto& [name, value] : labels) {
+  std::ranges::for_each(labels, [&k2_labels](const auto& name_and_value) noexcept {
+    const auto& [name, value] = name_and_value;
     k2_labels.emplace_back(k2::MetricLabel{.name = {.ptr = name.data(), .size = name.size()}, .value = {.ptr = value.data(), .size = value.size()}});
-  }
+  });
   return k2_labels;
 }
 
