@@ -278,13 +278,13 @@ auto InstanceState::metrics_loop() noexcept -> kphp::coro::task<> {
 }
 
 auto InstanceState::report_events_metrics(const k2::SystemTime& timestamp) noexcept -> void {
-  const auto send{[timestamp](const kphp::diagnostics::counter_sender& sender, uint64_t& counter) noexcept {
-    if (counter == 0) {
+  const auto send{[timestamp](const std::optional<kphp::diagnostics::counter_sender>& sender, uint64_t& counter) noexcept {
+    if (counter == 0 || !sender) {
       return;
     }
 
     const auto count{static_cast<uint32_t>(std::min<uint64_t>(counter, std::numeric_limits<uint32_t>::max()))};
-    std::ignore = sender.send_count(count, timestamp)
+    std::ignore = sender->send_count(count, timestamp)
                       .transform([&counter, count] noexcept { counter -= count; })
                       .or_else([](int32_t error) noexcept -> std::expected<void, int32_t> {
                         kphp::log::warning("failed to report confdata events metrics: error -> {}", error);
@@ -299,12 +299,12 @@ auto InstanceState::report_events_metrics(const k2::SystemTime& timestamp) noexc
 auto InstanceState::report_update_failure_metrics(const k2::SystemTime& timestamp) noexcept -> void {
   std::ranges::for_each(std::views::zip(m_component_state.m_update_failure_metrics.m_failures, m_update_failure_counts), [timestamp](auto&& metric) noexcept {
     auto& [sender, counter]{metric};
-    if (counter == 0) {
+    if (counter == 0 || !sender) {
       return;
     }
 
     const auto count{static_cast<uint32_t>(std::min<uint64_t>(counter, std::numeric_limits<uint32_t>::max()))};
-    std::ignore = sender.send_count(count, timestamp)
+    std::ignore = sender->send_count(count, timestamp)
                       .transform([&counter, count] noexcept { counter -= count; })
                       .or_else([](int32_t error) noexcept -> std::expected<void, int32_t> {
                         kphp::log::warning("failed to report confdata update failure metrics: error -> {}", error);
@@ -313,7 +313,12 @@ auto InstanceState::report_update_failure_metrics(const k2::SystemTime& timestam
   });
 
   std::ignore = m_update_failure_old_offset.transform([this, &timestamp](auto old_offset) noexcept {
-    return m_component_state.m_update_failure_metrics.m_old_offset.send_value(static_cast<double>(old_offset), timestamp)
+    const auto& sender{m_component_state.m_update_failure_metrics.m_old_offset};
+    if (!sender) {
+      // The series was never registered: nothing will ever report it.
+      return std::expected<void, int32_t>{};
+    }
+    return sender->send_value(static_cast<double>(old_offset), timestamp)
         .transform([this] noexcept { m_update_failure_old_offset.reset(); })
         .or_else([](int32_t error) noexcept -> std::expected<void, int32_t> {
           kphp::log::warning("failed to report 'old_offset' confdata update failure: error -> {}", error);
@@ -323,8 +328,11 @@ auto InstanceState::report_update_failure_metrics(const k2::SystemTime& timestam
 }
 
 auto InstanceState::report_capacity_metrics(const k2::SystemTime& timestamp) noexcept -> void {
-  const auto send{[&timestamp](const kphp::diagnostics::gauge_sender& sender, size_t value) noexcept {
-    std::ignore = sender.send_value(static_cast<double>(value), timestamp).or_else([](int32_t error) noexcept -> std::expected<void, int32_t> {
+  const auto send{[&timestamp](const std::optional<kphp::diagnostics::gauge_sender>& sender, size_t value) noexcept {
+    if (!sender) {
+      return;
+    }
+    std::ignore = sender->send_value(static_cast<double>(value), timestamp).or_else([](int32_t error) noexcept -> std::expected<void, int32_t> {
       kphp::log::warning("failed to report confdata capacity metrics: error -> {}", error);
       return std::unexpected{error};
     });

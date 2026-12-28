@@ -5,9 +5,12 @@
 #pragma once
 
 #include <array>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "runtime-light/components/confdata/confdata-proxy/sync-functions.h"
+#include "runtime-light/stdlib/diagnostics/logs.h"
 #include "runtime-light/stdlib/diagnostics/metrics.h"
 
 namespace kphp::confdata::metrics {
@@ -15,47 +18,99 @@ namespace kphp::confdata::metrics {
 // The component constructs these once, at its initialization: the metrics are
 // component-scoped, every instance writes the same pre-registered series.
 struct capacity final {
-  // The families are declared before the sender arrays: the senders register their series on initialization.
-  kphp::diagnostics::gauge_metric m_memory_metric{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_memory", {"kind"})};
-  kphp::diagnostics::gauge_metric m_pieces_metric{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_pieces", {"state"})};
+  std::array<std::optional<kphp::diagnostics::gauge_sender>, 4> m_memory;
+  std::array<std::optional<kphp::diagnostics::gauge_sender>, 2> m_pieces;
 
-  std::array<kphp::diagnostics::gauge_sender, 4> m_memory{
-      m_memory_metric.series({{"kind", "limit"}}),
-      m_memory_metric.series({{"kind", "used"}}),
-      m_memory_metric.series({{"kind", "real_used"}}),
-      m_memory_metric.series({{"kind", "oom_threshold"}}),
-  };
-  std::array<kphp::diagnostics::gauge_sender, 2> m_pieces{
-      m_pieces_metric.series({{"state", "current"}}),
-      m_pieces_metric.series({{"state", "retired"}}),
-  };
+  capacity() noexcept {
+    if (auto memory{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_memory", {"kind"})}; !memory) [[unlikely]] {
+      kphp::log::warning("failed to register `k2_kphp_confdata_memory` gauge: error -> {}", memory.error());
+    } else {
+      const auto series_of{[&memory](std::string_view kind) noexcept -> std::optional<kphp::diagnostics::gauge_sender> {
+        auto sender{memory->series({{"kind", kind}})};
+        if (!sender) [[unlikely]] {
+          kphp::log::warning("failed to register a series of `k2_kphp_confdata_memory`: error -> {}", sender.error());
+          return std::nullopt;
+        }
+        return *sender;
+      }};
+      m_memory = {series_of("limit"), series_of("used"), series_of("real_used"), series_of("oom_threshold")};
+    }
+
+    if (auto pieces{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_pieces", {"state"})}; !pieces) [[unlikely]] {
+      kphp::log::warning("failed to register `k2_kphp_confdata_pieces` gauge: error -> {}", pieces.error());
+    } else {
+      const auto series_of{[&pieces](std::string_view state) noexcept -> std::optional<kphp::diagnostics::gauge_sender> {
+        auto sender{pieces->series({{"state", state}})};
+        if (!sender) [[unlikely]] {
+          kphp::log::warning("failed to register a series of `k2_kphp_confdata_pieces`: error -> {}", sender.error());
+          return std::nullopt;
+        }
+        return *sender;
+      }};
+      m_pieces = {series_of("current"), series_of("retired")};
+    }
+  }
 };
 
 struct events final {
-  kphp::diagnostics::counter_metric m_events_metric{kphp::diagnostics::counter_metric::create("k2_kphp_confdata_events", {"kind"})};
+  std::array<std::optional<kphp::diagnostics::counter_sender>, 2> m_events;
 
-  std::array<kphp::diagnostics::counter_sender, 2> m_events{
-      m_events_metric.series({{"kind", "update"}}),
-      m_events_metric.series({{"kind", "delete"}}),
-  };
+  events() noexcept {
+    if (auto events{kphp::diagnostics::counter_metric::create("k2_kphp_confdata_events", {"kind"})}; !events) [[unlikely]] {
+      kphp::log::warning("failed to register `k2_kphp_confdata_events` counter: error -> {}", events.error());
+    } else {
+      const auto series_of{[&events](std::string_view kind) noexcept -> std::optional<kphp::diagnostics::counter_sender> {
+        auto sender{events->series({{"kind", kind}})};
+        if (!sender) [[unlikely]] {
+          kphp::log::warning("failed to register a series of `k2_kphp_confdata_events`: error -> {}", sender.error());
+          return std::nullopt;
+        }
+        return *sender;
+      }};
+      m_events = {series_of("update"), series_of("delete")};
+    }
+  }
 };
 
 struct update_failures final {
-  kphp::diagnostics::counter_metric m_failures_metric{kphp::diagnostics::counter_metric::create("k2_kphp_confdata_update_fails", {"error"})};
-  kphp::diagnostics::gauge_metric m_old_offset_metric{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_update_fails_old_offset", {})};
-
-  std::array<kphp::diagnostics::counter_sender, 5> m_failures{
-      m_failures_metric.series({{"error", "transport"}}),          m_failures_metric.series({{"error", "old_offset"}}),
-      m_failures_metric.series({{"error", "malformed_response"}}), m_failures_metric.series({{"error", "not_synced"}}),
-      m_failures_metric.series({{"error", "batch_rejected"}}),
-  };
+  std::array<std::optional<kphp::diagnostics::counter_sender>, 5> m_failures;
   static_assert(std::to_underlying(kphp::confdata::subscribe_error::transport) == 0);
   static_assert(std::to_underlying(kphp::confdata::subscribe_error::old_offset) == 1);
   static_assert(std::to_underlying(kphp::confdata::subscribe_error::malformed_response) == 2);
   static_assert(std::to_underlying(kphp::confdata::subscribe_error::not_synced) == 3);
   static_assert(std::to_underlying(kphp::confdata::subscribe_error::batch_rejected) == 4);
 
-  kphp::diagnostics::gauge_sender m_old_offset{m_old_offset_metric.series({})};
+  std::optional<kphp::diagnostics::gauge_sender> m_old_offset;
+
+  update_failures() noexcept {
+    if (auto failures{kphp::diagnostics::counter_metric::create("k2_kphp_confdata_update_fails", {"error"})}; !failures) [[unlikely]] {
+      kphp::log::warning("failed to register `k2_kphp_confdata_update_fails` counter: error -> {}", failures.error());
+    } else {
+      const auto series_of{[&failures](std::string_view error) noexcept -> std::optional<kphp::diagnostics::counter_sender> {
+        auto sender{failures->series({{"error", error}})};
+        if (!sender) [[unlikely]] {
+          kphp::log::warning("failed to register a series of `k2_kphp_confdata_update_fails`: error -> {}", sender.error());
+          return std::nullopt;
+        }
+        return *sender;
+      }};
+      m_failures = {series_of("transport"), series_of("old_offset"), series_of("malformed_response"), series_of("not_synced"), series_of("batch_rejected")};
+    }
+
+    if (auto old_offset{kphp::diagnostics::gauge_metric::create("k2_kphp_confdata_update_fails_old_offset", {})}; !old_offset) [[unlikely]] {
+      kphp::log::warning("failed to register `k2_kphp_confdata_update_fails_old_offset` gauge: error -> {}", old_offset.error());
+    } else {
+      const auto series_of{[&old_offset]() noexcept -> std::optional<kphp::diagnostics::gauge_sender> {
+        auto sender{old_offset->series({})};
+        if (!sender) [[unlikely]] {
+          kphp::log::warning("failed to register a series of `k2_kphp_confdata_update_fails_old_offset`: error -> {}", sender.error());
+          return std::nullopt;
+        }
+        return *sender;
+      }};
+      m_old_offset = series_of();
+    }
+  }
 };
 
 } // namespace kphp::confdata::metrics

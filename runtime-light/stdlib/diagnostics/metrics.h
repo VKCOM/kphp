@@ -16,7 +16,6 @@
 #include "runtime-common/core/allocator/script-allocator.h"
 #include "runtime-common/core/std/containers.h"
 #include "runtime-light/k2-platform/k2-api.h"
-#include "runtime-light/stdlib/diagnostics/logs.h"
 
 namespace kphp::diagnostics {
 
@@ -48,8 +47,6 @@ make_k2_metric_labels(std::initializer_list<std::pair<std::string_view, std::str
 // A metric family: the name and the label schema (the label KEYS) registered once at construction.
 // Series of the family are created via `series(...)`; the label VALUES are named
 // (`{{"key", "value"}, ...}`, in any order — the keys must cover the schema exactly).
-// On a registration failure the error is reported once and the family
-// becomes invalid — all its senders are no-ops.
 //
 // The senders write through a pre-registered series descriptor, so a send is a single FFI
 // call without any string work. Every series is registered at component initialization,
@@ -68,9 +65,6 @@ private:
 
 public:
   std::expected<void, int32_t> send_value(double value, const k2::SystemTime& timestamp = {}) const noexcept {
-    if (m_series == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
-      return {};
-    }
     return k2::metrics_gauge_set(m_series, value, timestamp.since_epoch_ns);
   }
 };
@@ -83,27 +77,14 @@ private:
       : m_metric{metric} {}
 
 public:
-  static gauge_metric create(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
+  static std::expected<gauge_metric, int32_t> create(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
     auto k2_label_names{impl::make_k2_metric_label_names(label_names)};
-    auto registered{k2::metrics_register_gauge(metric_name, k2_label_names)};
-    if (!registered) [[unlikely]] {
-      kphp::log::warning("failed to register `{}` gauge: error -> {}", metric_name, registered.error());
-      return gauge_metric{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
-    return gauge_metric{*registered};
+    return k2::metrics_register_gauge(metric_name, k2_label_names).transform([](auto metric) noexcept { return gauge_metric{metric}; });
   }
 
-  gauge_sender series(std::initializer_list<std::pair<std::string_view, std::string_view>> labels) const noexcept {
-    if (m_metric == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
-      return gauge_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
+  std::expected<gauge_sender, int32_t> series(std::initializer_list<std::pair<std::string_view, std::string_view>> labels) const noexcept {
     auto k2_labels{impl::make_k2_metric_labels(labels)};
-    auto registered{k2::metrics_register_series(m_metric, k2_labels)};
-    if (!registered) [[unlikely]] {
-      kphp::log::warning("failed to register a series of gauge {}: error -> {}", m_metric, registered.error());
-      return gauge_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
-    return gauge_sender{*registered};
+    return k2::metrics_register_series(m_metric, k2_labels).transform([](auto series) noexcept { return gauge_sender{series}; });
   }
 };
 
@@ -118,9 +99,6 @@ private:
 
 public:
   std::expected<void, int32_t> send_count(uint32_t count, const k2::SystemTime& timestamp = {}) const noexcept {
-    if (m_series == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
-      return {};
-    }
     return k2::metrics_counter_add(m_series, static_cast<double>(count), timestamp.since_epoch_ns);
   }
 
@@ -137,27 +115,14 @@ private:
       : m_metric{metric} {}
 
 public:
-  static counter_metric create(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
+  static std::expected<counter_metric, int32_t> create(std::string_view metric_name, std::initializer_list<std::string_view> label_names) noexcept {
     auto k2_label_names{impl::make_k2_metric_label_names(label_names)};
-    auto registered{k2::metrics_register_counter(metric_name, k2_label_names)};
-    if (!registered) [[unlikely]] {
-      kphp::log::warning("failed to register `{}` counter: error -> {}", metric_name, registered.error());
-      return counter_metric{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
-    return counter_metric{*registered};
+    return k2::metrics_register_counter(metric_name, k2_label_names).transform([](auto metric) noexcept { return counter_metric{metric}; });
   }
 
-  counter_sender series(std::initializer_list<std::pair<std::string_view, std::string_view>> labels) const noexcept {
-    if (m_metric == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
-      return counter_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
+  std::expected<counter_sender, int32_t> series(std::initializer_list<std::pair<std::string_view, std::string_view>> labels) const noexcept {
     auto k2_labels{impl::make_k2_metric_labels(labels)};
-    auto registered{k2::metrics_register_series(m_metric, k2_labels)};
-    if (!registered) [[unlikely]] {
-      kphp::log::warning("failed to register a series of counter {}: error -> {}", m_metric, registered.error());
-      return counter_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
-    return counter_sender{*registered};
+    return k2::metrics_register_series(m_metric, k2_labels).transform([](auto series) noexcept { return counter_sender{series}; });
   }
 };
 
@@ -172,9 +137,6 @@ private:
 
 public:
   std::expected<void, int32_t> send_observation(double value, const k2::SystemTime& timestamp = {}) const noexcept {
-    if (m_series == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
-      return {};
-    }
     return k2::metrics_histogram_observe(m_series, value, timestamp.since_epoch_ns);
   }
 };
@@ -189,27 +151,15 @@ private:
 public:
   // `buckets` are the explicit upper (`le`) bucket boundaries (finite, strictly ascending);
   // empty registers a histogram without an explicit layout (the monitoring system assigns a default one).
-  static histogram_metric create(std::string_view metric_name, std::span<const double> buckets, std::initializer_list<std::string_view> label_names) noexcept {
+  static std::expected<histogram_metric, int32_t> create(std::string_view metric_name, std::span<const double> buckets,
+                                                         std::initializer_list<std::string_view> label_names) noexcept {
     auto k2_label_names{impl::make_k2_metric_label_names(label_names)};
-    auto registered{k2::metrics_register_histogram(metric_name, buckets, k2_label_names)};
-    if (!registered) [[unlikely]] {
-      kphp::log::warning("failed to register `{}` histogram: error -> {}", metric_name, registered.error());
-      return histogram_metric{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
-    return histogram_metric{*registered};
+    return k2::metrics_register_histogram(metric_name, buckets, k2_label_names).transform([](auto metric) noexcept { return histogram_metric{metric}; });
   }
 
-  histogram_sender series(std::initializer_list<std::pair<std::string_view, std::string_view>> labels) const noexcept {
-    if (m_metric == k2::INVALID_PLATFORM_DESCRIPTOR) [[unlikely]] {
-      return histogram_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
+  std::expected<histogram_sender, int32_t> series(std::initializer_list<std::pair<std::string_view, std::string_view>> labels) const noexcept {
     auto k2_labels{impl::make_k2_metric_labels(labels)};
-    auto registered{k2::metrics_register_series(m_metric, k2_labels)};
-    if (!registered) [[unlikely]] {
-      kphp::log::warning("failed to register a series of histogram {}: error -> {}", m_metric, registered.error());
-      return histogram_sender{k2::INVALID_PLATFORM_DESCRIPTOR};
-    }
-    return histogram_sender{*registered};
+    return k2::metrics_register_series(m_metric, k2_labels).transform([](auto series) noexcept { return histogram_sender{series}; });
   }
 };
 
