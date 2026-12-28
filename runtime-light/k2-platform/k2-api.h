@@ -1109,7 +1109,7 @@ using MetricLabel = MetricLabel;
 
 inline std::expected<k2::descriptor, int32_t> metrics_register_counter(std::string_view name, std::span<const MetricLabelName> label_names) noexcept {
   k2::descriptor md{k2::INVALID_PLATFORM_DESCRIPTOR};
-  if (auto error_code{k2_metrics_register_counter(&md, name.data(), name.size(), label_names.data(), label_names.size())}; error_code != k2::errno_ok)
+  if (auto error_code{k2_metrics_register_counter(std::addressof(md), name.data(), name.size(), label_names.data(), label_names.size())}; error_code != k2::errno_ok)
       [[unlikely]] {
     return std::unexpected{error_code};
   }
@@ -1118,7 +1118,7 @@ inline std::expected<k2::descriptor, int32_t> metrics_register_counter(std::stri
 
 inline std::expected<k2::descriptor, int32_t> metrics_register_gauge(std::string_view name, std::span<const MetricLabelName> label_names) noexcept {
   k2::descriptor md{k2::INVALID_PLATFORM_DESCRIPTOR};
-  if (auto error_code{k2_metrics_register_gauge(&md, name.data(), name.size(), label_names.data(), label_names.size())}; error_code != k2::errno_ok)
+  if (auto error_code{k2_metrics_register_gauge(std::addressof(md), name.data(), name.size(), label_names.data(), label_names.size())}; error_code != k2::errno_ok)
       [[unlikely]] {
     return std::unexpected{error_code};
   }
@@ -1128,7 +1128,7 @@ inline std::expected<k2::descriptor, int32_t> metrics_register_gauge(std::string
 inline std::expected<k2::descriptor, int32_t> metrics_register_histogram(std::string_view name, std::span<const double> buckets,
                                                                          std::span<const MetricLabelName> label_names) noexcept {
   k2::descriptor md{k2::INVALID_PLATFORM_DESCRIPTOR};
-  if (auto error_code{k2_metrics_register_histogram(&md, name.data(), name.size(), buckets.data(), buckets.size(), label_names.data(), label_names.size())};
+  if (auto error_code{k2_metrics_register_histogram(std::addressof(md), name.data(), name.size(), buckets.data(), buckets.size(), label_names.data(), label_names.size())};
       error_code != k2::errno_ok) [[unlikely]] {
     return std::unexpected{error_code};
   }
@@ -1137,7 +1137,7 @@ inline std::expected<k2::descriptor, int32_t> metrics_register_histogram(std::st
 
 inline std::expected<k2::descriptor, int32_t> metrics_register_series(k2::descriptor md, std::span<const MetricLabel> labels) noexcept {
   k2::descriptor sd{k2::INVALID_PLATFORM_DESCRIPTOR};
-  if (auto error_code{k2_metrics_register_series(&sd, md, labels.data(), labels.size())}; error_code != k2::errno_ok) [[unlikely]] {
+  if (auto error_code{k2_metrics_register_series(std::addressof(sd), md, labels.data(), labels.size())}; error_code != k2::errno_ok) [[unlikely]] {
     return std::unexpected{error_code};
   }
   return sd;
