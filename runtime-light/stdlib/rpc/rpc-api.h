@@ -74,33 +74,35 @@ kphp::rpc::query_info typed_rpc_tl_query_one_impl(std::string_view actor, const 
 
 kphp::coro::task<class_instance<C$VK$TL$RpcResponse>> typed_rpc_tl_query_result_one_impl(int64_t query_id, const RpcErrorFactory& error_factory) noexcept;
 
-template<typename T, typename rpc_fetcher>
-requires std::is_same_v<kphp::coro::async_function_return_type_t<rpc_fetcher, int64_t>, T>
-kphp::coro::task<array<T>> fetch_responses(array<int64_t> query_ids, rpc_fetcher fetcher) noexcept {
-  static constexpr size_t MAX_QUERIES_FOR_SEQUENTIAL_FETCH{1};
+template<typename response_type, typename fetcher_function>
+requires std::is_same_v<kphp::coro::async_function_return_type_t<fetcher_function, int64_t>, response_type>
+kphp::coro::task<array<response_type>> fetch_responses(array<int64_t> query_ids, fetcher_function fetcher) noexcept {
+  kphp::forks::scoped_id_managed fork_id_guard{};
 
-  array<T> res{query_ids.size()};
-  if (query_ids.count() <= MAX_QUERIES_FOR_SEQUENTIAL_FETCH) {
+  array<response_type> res{query_ids.size()};
+  if (query_ids.count() <= 1) {
     for (const auto& it : std::as_const(query_ids)) {
-      res.set_value(it.get_key(), co_await kphp::forks::id_managed(fetcher(it.get_value())));
+      res.set_value(it.get_key(), co_await fetcher(it.get_value()));
     }
 
     co_return std::move(res);
   }
 
-  static constexpr auto fetch_with_key{[](array<T>::key_type key, kphp::coro::task<T> task) noexcept -> kphp::coro::task<std::pair<mixed, T>> {
-    auto value{co_await std::move(task)};
-    co_return std::pair{std::move(key), std::move(value)};
-  }};
+  static constexpr auto response_with_key_task{
+      [](array<response_type>::key_type key,
+         kphp::coro::task<response_type> task) noexcept -> kphp::coro::task<std::pair<typename array<response_type>::key_type, response_type>> {
+        auto value{co_await std::move(task)};
+        co_return std::pair{std::move(key), std::move(value)};
+      }};
 
-  kphp::coro::await_set<std::pair<mixed, T>> await_set{};
+  kphp::coro::await_set<std::pair<typename array<response_type>::key_type, response_type>> await_set{};
   for (const auto& it : std::as_const(query_ids)) {
-    res.set_value(it.get_key(), T{});
-    await_set.push(fetch_with_key(it.get_key(), fetcher(it.get_value())));
+    res.set_value(it.get_key(), response_type{});
+    await_set.push(response_with_key_task(it.get_key(), fetcher(it.get_value())));
   }
 
   while (!await_set.empty()) {
-    auto fetch_res{co_await kphp::forks::id_managed(await_set.next())};
+    auto fetch_res{co_await await_set.next()};
     kphp::log::assertion(fetch_res.has_value());
     res.set_value((*fetch_res).first, std::move((*fetch_res).second));
   }
